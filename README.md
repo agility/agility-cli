@@ -654,6 +654,9 @@ For CI/CD pipelines and automation, you can configure the CLI using environment 
 | `AGILITY_OVERWRITE`        | `--overwrite`        | Default overwrite setting (sync only)                            |
 | `AGILITY_DEV`              | `--dev`              | Internal/advanced: target Agility's development environment      |
 | `AGILITY_TOKEN`            | `--token`            | Personal Access Token for headless/CI authentication (see below) |
+| `AGILITY_SOURCE`           | _(none)_             | Names this run to the Fetch API (see below). Read from the process environment only |
+
+**`AGILITY_SOURCE`.** When the CLI pulls content and pages it sends an `Agility-Source` request header that names the caller, so API usage can be reported by where it comes from. The default is `agility-cli/<version>`. Set `AGILITY_SOURCE` to name a CI job or script instead (`AGILITY_SOURCE=nightly-sync`). It must be at most 64 characters of letters, digits, spaces and `_ . : / -`; anything else is ignored with a warning and the default is sent. It is a label, not a credential.
 
 ### Personal Access Token (PAT) Authentication
 
