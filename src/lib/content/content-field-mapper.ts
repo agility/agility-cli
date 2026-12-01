@@ -433,7 +433,10 @@ export class ContentFieldMapper {
 
       const mapping = context.assetMapper.findSourceFileMapping(lookup);
       if (mapping?.targetUrl) {
-        const target = protocolRelative ? mapping.targetUrl.replace(/^https?:/i, "") : mapping.targetUrl;
+        // Mapping URLs can hold raw spaces ("photo 1.jpg"); in text they must stay encoded, or the
+        // URL ends at the space (srcset splits on it, a plain-text link breaks).
+        const encoded = mapping.targetUrl.replace(/ /g, "%20");
+        const target = protocolRelative ? encoded.replace(/^https?:/i, "") : encoded;
         return target + suffix;
       }
       if (context.assetMapper.getAssetMappingByMediaUrl(lookup, "source")) warnings++;

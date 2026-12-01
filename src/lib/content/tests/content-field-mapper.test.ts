@@ -627,6 +627,15 @@ describe("ContentFieldMapper.mapContentFields", () => {
       expect(result.mappedFields.html).toBe(`<img srcset="${TGT}/a.png 1x, ${TGT}/a2x.png 2x">`);
     });
 
+    it("writes a raw space in the mapped target URL as %20", () => {
+      const context = contextFor({ [`${SRC}/photo%201.jpg`]: `${TGT}/photo 1.jpg` });
+      const result = mapper.mapContentFields(
+        { html: `<img srcset="${SRC}/photo%201.jpg 2x">` },
+        context
+      );
+      expect(result.mappedFields.html).toBe(`<img srcset="${TGT}/photo%201.jpg 2x">`);
+    });
+
     it("keeps a protocol-relative URL protocol-relative", () => {
       const src = SRC.replace("https:", "");
       const context = contextFor({ [`${SRC}/a.png`]: `${TGT}/a.png` });
