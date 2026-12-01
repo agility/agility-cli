@@ -153,6 +153,26 @@ export class AssetMapper {
     }
   }
 
+  /**
+   * PROD-3497: the mapping for exactly this source file, or null. Unlike getAssetMappingByMediaUrl
+   * there is no container-prefix fallback to another file's mapping, so a file that was never
+   * uploaded to the target is never rewritten to a target URL that doesn't exist. The same file
+   * reached through another host (edge, origin or custom CDN host) counts: hosts differ, the path
+   * (container + folders + file name) doesn't.
+   */
+  findSourceFileMapping(url: string): AssetMapping | null {
+    if (!url || typeof url !== "string") return null;
+    const decoded = safeDecodeUri(url);
+    const exact = this.mappings.find(
+      (m) => !!m.sourceUrl && (m.sourceUrl === url || safeDecodeUri(m.sourceUrl) === decoded)
+    );
+    if (exact) return exact;
+
+    const path = urlPath(url);
+    if (!path) return null;
+    return this.mappings.find((m) => !!m.sourceUrl && urlPath(m.sourceUrl) === path) || null;
+  }
+
   getMappedEntity(mapping: AssetMapping, type: "source" | "target"): mgmtApi.Media | null {
     if (!mapping) return null;
     // Something saved to the target earlier in this run is newer than the pulled copy on disk.
@@ -336,5 +356,24 @@ export class AssetMapper {
     const mappingDate = new Date(mapping.targetDateModified);
 
     return targetDate > mappingDate;
+  }
+}
+
+function safeDecodeUri(url: string): string {
+  try {
+    return decodeURI(url);
+  } catch {
+    return url;
+  }
+}
+
+/** Decoded path of an absolute or protocol-relative URL (no query or fragment), or null. */
+function urlPath(url: string): string | null {
+  try {
+    const parsed = new URL(url.startsWith("//") ? `https:${url}` : url);
+    const path = safeDecodeUri(parsed.pathname);
+    return path && path !== "/" ? path : null;
+  } catch {
+    return null;
   }
 }

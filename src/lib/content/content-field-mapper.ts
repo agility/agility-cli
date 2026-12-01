@@ -4,6 +4,11 @@ import { ContentItemMapper } from "lib/mappers/content-item-mapper";
 import { AssetMapper } from "lib/mappers/asset-mapper";
 import { getLinkedContentCompanionFields, findFieldKey } from "./linked-content-companion-fields";
 
+// PROD-3497: a URL inside text/HTML: optional scheme, host, then the path up to the first character
+// that ends a URL in HTML or prose (quote, angle bracket, whitespace, paren). Same shape as
+// foreign-cdn-detector's URL_PATTERN, but keeps any query string so it can be carried over.
+const EMBEDDED_URL = /(?:https?:)?\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>()\\[\]{}|^`]*/gi;
+
 export function createContentFieldMapper() {
   return new ContentFieldMapper();
 }
@@ -136,11 +141,17 @@ export class ContentFieldMapper {
       errors += contentMappingResult.errors;
     }
     // Handle URL fields with potential asset references
-    else if (typeof fieldValue === "string" && this.isAssetUrl(fieldValue, context)) {
+    else if (typeof fieldValue === "string" && this.isSingleUrl(fieldValue) && this.isAssetUrl(fieldValue, context)) {
       const urlMappingResult = this.mapAssetUrlString(fieldValue, context);
       mappedValue = urlMappingResult.mappedValue;
       warnings += urlMappingResult.warnings;
       errors += urlMappingResult.errors;
+    }
+    // PROD-3497: asset URLs inside HTML or other text (rich text <img src>, links, srcset)
+    else if (typeof fieldValue === "string" && context?.assetMapper && fieldValue.includes("//")) {
+      const embeddedResult = this.mapEmbeddedAssetUrls(fieldValue, context);
+      mappedValue = embeddedResult.mappedValue;
+      warnings += embeddedResult.warnings;
     }
     // Handle nested objects recursively
     else if (typeof fieldValue === "object" && fieldValue !== null) {
@@ -378,6 +389,57 @@ export class ContentFieldMapper {
     const hasReferenceName = "referencename" in fieldValue || "referenceName" in fieldValue;
     const hasSortIds = "sortids" in fieldValue;
     return hasPositiveContentId && !hasReferenceName && !hasSortIds;
+  }
+
+  /**
+   * The whole value is one URL (possibly with unencoded spaces in the file name), not text that
+   * contains URLs. HTML, quotes or a second URL send it to mapEmbeddedAssetUrls instead.
+   */
+  private isSingleUrl(value: string): boolean {
+    const trimmed = value.trim();
+    if (!/^(?:https?:)?\/\//i.test(trimmed)) return false;
+    if (/[<>"']/.test(trimmed)) return false;
+    return !/\s(?:https?:)?\/\//i.test(trimmed);
+  }
+
+  /**
+   * PROD-3497: rewrite every source asset URL inside a text value (rich text, HTML, plain text) to
+   * the target asset it was uploaded as. Only a URL whose own file is mapped is rewritten (exact
+   * URL, or the same file through another host); there is no container-prefix guess, so a file
+   * that never reached the target is left pointing at the source rather than at a missing target
+   * file. One warning per source-container URL left unmapped. A file that failed to upload in this
+   * run never gets here: the batch processor holds back the item first (PROD-3449).
+   */
+  private mapEmbeddedAssetUrls(
+    text: string,
+    context: ContentFieldMappingContext
+  ): { mappedValue: string; warnings: number } {
+    let warnings = 0;
+    const mappedValue = text.replace(EMBEDDED_URL, (match) => {
+      // Query string / fragment (e.g. ?w=400, &amp;h=300 in HTML) stays as written.
+      const cut = match.search(/[?#]/);
+      let base = cut === -1 ? match : match.slice(0, cut);
+      let suffix = cut === -1 ? "" : match.slice(cut);
+      // Sentence punctuation after a bare URL in text ("see https://…/a.png.") isn't part of it.
+      const trailing = cut === -1 ? (base.match(/[.,;:!]+$/) || [""])[0] : "";
+      if (trailing) {
+        base = base.slice(0, -trailing.length);
+        suffix = trailing;
+      }
+
+      const protocolRelative = base.startsWith("//");
+      const lookup = protocolRelative ? `https:${base}` : base;
+      if (!this.isAssetUrl(lookup, context)) return match;
+
+      const mapping = context.assetMapper.findSourceFileMapping(lookup);
+      if (mapping?.targetUrl) {
+        const target = protocolRelative ? mapping.targetUrl.replace(/^https?:/i, "") : mapping.targetUrl;
+        return target + suffix;
+      }
+      if (context.assetMapper.getAssetMappingByMediaUrl(lookup, "source")) warnings++;
+      return match;
+    });
+    return { mappedValue, warnings };
   }
 
   private mapAssetUrlString(

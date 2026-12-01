@@ -154,6 +154,58 @@ describe("AssetMapper.getAssetMappingByMediaUrl", () => {
   });
 });
 
+// ─── findSourceFileMapping (PROD-3497) ────────────────────────────────────────
+
+describe("AssetMapper.findSourceFileMapping", () => {
+  function mapped() {
+    const mapper = makeMapper();
+    mapper.addMapping(
+      makeAsset({
+        mediaID: 1,
+        edgeUrl: "https://cdn.example-custom.com/src-container/folder/My%20Photo.png",
+        containerEdgeUrl: "https://cdn.example-custom.com/src-container",
+      }),
+      makeAsset({
+        mediaID: 2,
+        edgeUrl: "https://cdn-usa2.aglty.io/tgt-container/folder/My%20Photo.png",
+        containerEdgeUrl: "https://cdn-usa2.aglty.io/tgt-container",
+      })
+    );
+    return mapper;
+  }
+
+  it("finds the mapping by exact source URL", () => {
+    const found = mapped().findSourceFileMapping("https://cdn.example-custom.com/src-container/folder/My%20Photo.png");
+    expect(found?.targetMediaID).toBe(2);
+  });
+
+  it("matches the decoded form of the URL", () => {
+    const found = mapped().findSourceFileMapping("https://cdn.example-custom.com/src-container/folder/My Photo.png");
+    expect(found?.targetMediaID).toBe(2);
+  });
+
+  it("finds the same file reached through another host", () => {
+    const found = mapped().findSourceFileMapping(
+      "https://agility-cdn-usa2.azurewebsites.net/src-container/folder/My%20Photo.png"
+    );
+    expect(found?.targetMediaID).toBe(2);
+  });
+
+  it("returns null for another file in the same container (no container-prefix guess)", () => {
+    const mapper = mapped();
+    const other = "https://cdn.example-custom.com/src-container/folder/not-uploaded.png";
+    expect(mapper.findSourceFileMapping(other)).toBeNull();
+    // getAssetMappingByMediaUrl would have matched it by container prefix
+    expect(mapper.getAssetMappingByMediaUrl(other, "source")).not.toBeNull();
+  });
+
+  it("returns null for empty or unparseable input", () => {
+    const mapper = mapped();
+    expect(mapper.findSourceFileMapping("")).toBeNull();
+    expect(mapper.findSourceFileMapping("not a url")).toBeNull();
+  });
+});
+
 // ─── remapUrlByContainer ──────────────────────────────────────────────────────
 
 describe("AssetMapper.remapUrlByContainer", () => {
