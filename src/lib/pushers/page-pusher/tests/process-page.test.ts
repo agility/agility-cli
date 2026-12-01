@@ -1137,7 +1137,7 @@ describe("processPage — a target page already at the path, with no mapping (PR
   });
 
   // PROD-3449 #3: source page 42 was renamed, so this run renames target page 70 and frees /events.
-  it("tells the user to run the sync again when the other source page was renamed", async () => {
+  it("names both outcomes when the other source page was renamed (the rename may or may not happen this run)", async () => {
     const pageMapper = mapperWithRows([[42, 70]]);
     pageMapper.getMappedEntity = jest.fn((m: any, type: string) =>
       !m ? null : type === "source" ? { pageID: m.sourcePageID, name: "past-events" } : targetPage(m.targetPageID, 7)
@@ -1145,8 +1145,10 @@ describe("processPage — a target page already at the path, with no mapping (PR
     const apiClient = apiWithTarget();
     const result = await processPage(makeProps({ page: folder(), pageMapper, apiClient }));
     expect(result.status).toBe("failure");
-    expect(result.error).toContain('is now "past-events" and is renamed by this run. Run the sync again to create it.');
-    expect(result.error).not.toContain("Rename one of them");
+    expect(result.error).toContain(
+      'is now "past-events". If this sync renames the target page to match, run the sync again to create it; ' +
+        "if it doesn't, rename one of them or correct the page mappings."
+    );
     expect(apiClient.pageMethods.savePage).not.toHaveBeenCalled();
   });
 

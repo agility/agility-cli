@@ -44,12 +44,13 @@ function modelKindName(model: mgmtApi.Model): string {
  * models from sharing a reference name, so this can never be created; the user must reconcile it.
  */
 function crossKindCollisionMessage(source: mgmtApi.Model, target: mgmtApi.Model, renamedTo?: string): string {
-  // PROD-3449 #3: the target model in the way is mapped to a source model that was renamed, so this
-  // run renames it and the name is free on the next run. Nothing needs renaming or removing.
+  // PROD-3449 #3: the target model in the way is mapped to a source model that was renamed, and this
+  // run renamed it (preflight: would rename it), so the name is free on the next run.
   if (renamedTo) {
     return (
       `Model "${source.referenceName}" can't be created yet: the target's ${modelKindName(target)} model with that ` +
-      `reference name is mapped to source model "${renamedTo}", which this run renames. ` +
+      `reference name is mapped to source model "${renamedTo}", ` +
+      `${state.preflight ? "which a real sync renames" : "which this run renamed"}. ` +
       `Run the sync again to create it.`
     );
   }
@@ -249,7 +250,13 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   let shouldSkip: { model: mgmtApi.Model; reason: string }[] = [];
   let stubCreated = [];
   // PROD-2315: same reference name on both sides but a different kind (content vs component).
-  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model; renamedTo?: string }[] = [];
+  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model; blockerSourceID?: number }[] = [];
+  // PROD-3449 #3: source model ID -> its new reference name, for models this run renames on the target.
+  const renamedThisRun = new Map<number, string>();
+  const renamedTo = (conflict: { target: mgmtApi.Model; blockerSourceID?: number }): string | undefined => {
+    const name = conflict.blockerSourceID == null ? undefined : renamedThisRun.get(conflict.blockerSourceID);
+    return name && name.toLowerCase() !== conflict.target.referenceName.toLowerCase() ? name : undefined;
+  };
 
   // PROD-2250: process source models that already have a mapping before brand-new
   // (unmapped) models. Reconciling existing target models first — using their known
@@ -372,14 +379,9 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
         ? targetData.find((t) => t.referenceName === sourceModel.referenceName) || null
         : null;
     if (crossKindTarget) {
-      // PROD-3449 #3: is it mapped to a source model that now has another name (renamed this run)?
+      // PROD-3449 #3: the source model it's mapped to, in case this run renames it out of the way.
       const blockerMapping = referenceMapper.getModelMappingByID(crossKindTarget.id, "target");
-      const blockerSource = blockerMapping ? models.find((m) => m.id === blockerMapping.sourceID) : undefined;
-      const renamedTo =
-        blockerSource && blockerSource.referenceName.toLowerCase() !== crossKindTarget.referenceName.toLowerCase()
-          ? blockerSource.referenceName
-          : undefined;
-      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget, renamedTo });
+      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget, blockerSourceID: blockerMapping?.sourceID });
       continue;
     }
 
@@ -481,6 +483,7 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
     for (const model of shouldUpdateFields) {
       preflightReport.record({ phase: "Models", action: "update", name: model.referenceName });
       recordSavedTarget("model", model.id, model, model.referenceName);
+      renamedThisRun.set(model.id, model.referenceName);
     }
     for (const { model, reason } of shouldSkip) {
       const isConflict = /target model has changed|no longer exists on the target/i.test(reason);
@@ -492,12 +495,13 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
       });
     }
     // PROD-2315: preview cross-kind collisions as conflicts (a real run would fail them).
-    for (const { model, target, renamedTo } of crossKindConflicts) {
+    for (const conflict of crossKindConflicts) {
+      const { model, target } = conflict;
       preflightReport.record({
         phase: "Models",
         action: "conflict",
         name: model.referenceName,
-        detail: crossKindCollisionMessage(model, target, renamedTo),
+        detail: crossKindCollisionMessage(model, target, renamedTo(conflict)),
       });
     }
     return {
@@ -545,6 +549,7 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
     // explicitly so the summary, ERROR SUMMARY, and exit status reflect reality.
     if (result === "updated") {
       successful++;
+      renamedThisRun.set(model.id, model.referenceName);
     } else {
       failed++;
       failureDetails.push({
@@ -564,8 +569,9 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   // PROD-2315: cross-kind reference-name collisions can never be created (Agility forbids content and
   // component models sharing a name). Fail them with an actionable message that reaches the ERROR
   // SUMMARY, rather than attempting a create that is guaranteed to 409.
-  for (const { model, target, renamedTo } of crossKindConflicts) {
-    const message = crossKindCollisionMessage(model, target, renamedTo);
+  for (const conflict of crossKindConflicts) {
+    const { model } = conflict;
+    const message = crossKindCollisionMessage(model, conflict.target, renamedTo(conflict));
     logger.model.error(model, new Error(message), targetGuid);
     failed++;
     failureDetails.push({ name: model.referenceName, error: message, type: "model", guid: sourceGuid });

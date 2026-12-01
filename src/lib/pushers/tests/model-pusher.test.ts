@@ -623,7 +623,7 @@ describe("pushModels — cross-kind reference-name collision (PROD-2315)", () =>
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
     const { pushModels } = await import("../model-pusher");
 
-    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1 });
+    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() });
     const newComponent = makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 });
     const target = makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 });
 
@@ -632,8 +632,74 @@ describe("pushModels — cross-kind reference-name collision (PROD-2315)", () =>
     const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
     expect(detail!.error).toBe(
       'Model "LinkCard" can\'t be created yet: the target\'s content model with that reference name is mapped to ' +
-        'source model "LinkCardLegacy", which this run renames. Run the sync again to create it.'
+        'source model "LinkCardLegacy", which this run renamed. Run the sync again to create it.'
     );
+  });
+
+  it("PROD-3449 #3: keeps the rename-or-remove advice when the blocking model's rename failed", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    const saveModel = jest.fn().mockRejectedValue(new Error("Unable to save the model."));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() });
+    const newComponent = makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 });
+    const target = makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 });
+
+    const result = await pushModels([renamed, newComponent], [target]);
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toMatch(/rename one of them \(or remove the target model\), then re-sync/);
+    expect(detail!.error).not.toMatch(/Run the sync again/);
+  });
+
+  it("PROD-3449 #3: keeps the old advice when the blocking model isn't renamed this run (unchanged source)", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    // Source date older than the mapping: the sync sees no source change and doesn't rename target 500.
+    const result = await pushModels(
+      [
+        makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2020, 0, 1).toISOString() }),
+        makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 }),
+      ],
+      [makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 })]
+    );
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toMatch(/rename one of them \(or remove the target model\), then re-sync/);
+  });
+
+  it("PROD-3449 #3: in preflight, says a real sync renames it", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    setState({ preflight: true } as any);
+    const { preflightReport } = await import("lib/preflight/preflight-report");
+    preflightReport.reset();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    await pushModels(
+      [
+        makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() }),
+        makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 }),
+      ],
+      [makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 })]
+    );
+
+    expect(preflightReport.renderTable()).toContain('"LinkCardLegacy", which a real sync renames. Run the sync again');
   });
 
   it("labels a List-type (contentDefinitionTypeID 0) collision as \"content\", not \"type 0\" (PROD-2315 wording)", async () => {
