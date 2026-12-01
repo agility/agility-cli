@@ -90,7 +90,7 @@ export async function withTransientRetry<T>(fn: () => Promise<T>, options: Retry
 export function describeRequestFailure(error: any): string {
   const inner = error?.innerError ?? error;
   const status = httpStatusOf(inner) ?? httpStatusOf(error);
-  if (status === 404) return "not found on the target (HTTP 404)";
+  if (status === 404) return "not found (HTTP 404)";
   if (status === 401) return "not authorized (HTTP 401): the login token was rejected, it may have expired";
   if (status === 403) return "access denied (HTTP 403)";
   if (status !== undefined) return `the request failed (HTTP ${status})`;

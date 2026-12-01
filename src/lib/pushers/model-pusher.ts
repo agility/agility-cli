@@ -208,9 +208,8 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
         `no longer exists on the source (target model ${record.targetID} "${record.targetReferenceName}" is left as is)`;
       logger.log("WARN", `[Model] ${record.sourceReferenceName}: ${detail}`);
       console.log(ansiColors.yellow(`⚠️  [Model] ${record.sourceReferenceName}: ${detail}`));
-      if (state.preflight) {
-        preflightReport.record({ phase: "Models", action: "update", name: record.sourceReferenceName, detail });
-      }
+      // A mapping fix, not a model change: a warning, so it doesn't count as an update in the totals.
+      if (state.preflight) preflightReport.recordWarning(`[Model] ${record.sourceReferenceName}: ${detail}`);
     }
     duplicateMappings = duplicateMappings.filter((d) => prunable.indexOf(d) === -1);
   }

@@ -101,7 +101,7 @@ describe("describeRequestFailure (PROD-3449 #6)", () => {
   });
 
   it("reports a real 404 as not found", () => {
-    expect(describeRequestFailure(sdkError({ response: { status: 404 } }))).toMatch(/not found on the target \(HTTP 404\)/);
+    expect(describeRequestFailure(sdkError({ response: { status: 404 } }))).toBe("not found (HTTP 404)");
   });
 
   it("falls back to the status or the message", () => {

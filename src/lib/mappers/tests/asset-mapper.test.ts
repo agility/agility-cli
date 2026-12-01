@@ -199,6 +199,24 @@ describe("AssetMapper.findSourceFileMapping", () => {
     expect(mapper.getAssetMappingByMediaUrl(other, "source")).not.toBeNull();
   });
 
+  it("sees records added after the first lookup (index is rebuilt on save)", () => {
+    const mapper = mapped();
+    const url = "https://cdn.example-custom.com/src-container/folder/later.png";
+    expect(mapper.findSourceFileMapping(url)).toBeNull();
+    mapper.addMapping(
+      makeAsset({ mediaID: 3, edgeUrl: url, containerEdgeUrl: "https://cdn.example-custom.com/src-container" }),
+      makeAsset({ mediaID: 4, edgeUrl: "https://cdn-usa2.aglty.io/tgt-container/folder/later.png" })
+    );
+    expect(mapper.findSourceFileMapping(url)?.targetMediaID).toBe(4);
+  });
+
+  it("isSourceContainerUrl matches the source container on any host, not the target's", () => {
+    const mapper = mapped();
+    expect(mapper.isSourceContainerUrl("https://origin.example.net/src-container/x/never.png")).toBe(true);
+    expect(mapper.isSourceContainerUrl("https://cdn-usa2.aglty.io/tgt-container/folder/My%20Photo.png")).toBe(false);
+    expect(mapper.isSourceContainerUrl("https://www.example.com/promotions")).toBe(false);
+  });
+
   it("returns null for empty or unparseable input", () => {
     const mapper = mapped();
     expect(mapper.findSourceFileMapping("")).toBeNull();

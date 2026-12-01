@@ -213,21 +213,21 @@ describe("pushModels — source-side rename orphans a mapping and halts the sync
 
 describe("pushModels — deleted-and-recreated model leaves a duplicate mapping (PROD-1492, PROD-3449 #4)", () => {
   // Seed the mapping exactly as it looks after a deleted-and-recreated source model (the PROD-1492
-  // PromoBanner case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
+  // case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
   async function seedDeletedAndRecreated() {
     const { ModelMapper } = await import("lib/mappers/model-mapper");
     const seeder = new ModelMapper(state.sourceGuid, state.targetGuid);
     seeder.addMapping(
-      { id: 46, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
-      { id: 138, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+      { id: 46, referenceName: "Banner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 138, referenceName: "Banner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
     );
     seeder.addMapping(
-      { id: 48, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any,
-      { id: 139, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any
+      { id: 48, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any,
+      { id: 139, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any
     );
     // The live model (48) still exists on the source; the dead record (46) is the stale duplicate.
-    const liveModel = makeModel({ id: 48, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
-    const targetModel = makeModel({ id: 139, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    const liveModel = makeModel({ id: 48, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    const targetModel = makeModel({ id: 139, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
     return { liveModel, targetModel };
   }
 
@@ -250,7 +250,7 @@ describe("pushModels — deleted-and-recreated model leaves a duplicate mapping 
 
   it('a scoped run (--models) still throws "Model validation failed" and writes nothing', async () => {
     const { liveModel, targetModel } = await seedDeletedAndRecreated();
-    setState({ models: "PromoBanner" } as any);
+    setState({ models: "Banner" } as any);
     const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 999 }));
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
     const { pushModels } = await import("../model-pusher");

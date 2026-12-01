@@ -158,19 +158,54 @@ export class AssetMapper {
    * there is no container-prefix fallback to another file's mapping, so a file that was never
    * uploaded to the target is never rewritten to a target URL that doesn't exist. The same file
    * reached through another host (edge, origin or custom CDN host) counts: hosts differ, the path
-   * (container + folders + file name) doesn't.
+   * (container + folders + file name) doesn't. O(1): rich text can hold many URLs per item.
    */
   findSourceFileMapping(url: string): AssetMapping | null {
     if (!url || typeof url !== "string") return null;
-    const decoded = safeDecodeUri(url);
-    const exact = this.mappings.find(
-      (m) => !!m.sourceUrl && (m.sourceUrl === url || safeDecodeUri(m.sourceUrl) === decoded)
-    );
+    const index = this.getFileIndex();
+    const exact = index.byUrl.get(url) || index.byUrl.get(safeDecodeUri(url));
     if (exact) return exact;
-
     const path = urlPath(url);
-    if (!path) return null;
-    return this.mappings.find((m) => !!m.sourceUrl && urlPath(m.sourceUrl) === path) || null;
+    return (path && index.byPath.get(path)) || null;
+  }
+
+  /** PROD-3497: the URL's first path segment is one of the source instance's containers. */
+  isSourceContainerUrl(url: string): boolean {
+    const path = urlPath(url);
+    if (!path) return false;
+    const container = path.split("/")[1]?.toLowerCase();
+    return !!container && this.getFileIndex().sourceContainers.has(container);
+  }
+
+  private fileIndex: {
+    byUrl: Map<string, AssetMapping>;
+    byPath: Map<string, AssetMapping>;
+    sourceContainers: Set<string>;
+  } | null = null;
+
+  private getFileIndex() {
+    if (this.fileIndex) return this.fileIndex;
+    const byUrl = new Map<string, AssetMapping>();
+    const byPath = new Map<string, AssetMapping>();
+    const sourceContainers = new Set<string>();
+    for (const m of this.mappings) {
+      for (const containerUrl of [m.sourceContainerEdgeUrl, m.sourceContainerOriginUrl]) {
+        const containerPath = containerUrl ? urlPath(containerUrl) : null;
+        if (containerPath) sourceContainers.add(containerPath.split("/")[1].toLowerCase());
+      }
+      if (!m.sourceUrl) continue;
+      // First record wins, matching the previous find() semantics.
+      if (!byUrl.has(m.sourceUrl)) byUrl.set(m.sourceUrl, m);
+      const decoded = safeDecodeUri(m.sourceUrl);
+      if (!byUrl.has(decoded)) byUrl.set(decoded, m);
+      const path = urlPath(m.sourceUrl);
+      if (path) {
+        if (!byPath.has(path)) byPath.set(path, m);
+        sourceContainers.add(path.split("/")[1].toLowerCase());
+      }
+    }
+    this.fileIndex = { byUrl, byPath, sourceContainers };
+    return this.fileIndex;
   }
 
   getMappedEntity(mapping: AssetMapping, type: "source" | "target"): mgmtApi.Media | null {
@@ -334,6 +369,7 @@ export class AssetMapper {
   }
 
   saveMapping() {
+    this.fileIndex = null; // every change to the records goes through here
     this.fileOps.saveMappingFile(this.mappings, this.directory, this.sourceGuid, this.targetGuid);
   }
 
