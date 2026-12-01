@@ -81,3 +81,20 @@ export async function withTransientRetry<T>(fn: () => Promise<T>, options: Retry
     }
   }
 }
+
+/**
+ * PROD-3449 #6: a short, honest reason for a failed Management API read. The SDK wraps the axios
+ * error in `innerError`; without unwrapping it, a 401 (expired login) or a DNS failure was reported
+ * as the entity being "not found".
+ */
+export function describeRequestFailure(error: any): string {
+  const inner = error?.innerError ?? error;
+  const status = httpStatusOf(inner) ?? httpStatusOf(error);
+  if (status === 404) return "not found (HTTP 404)";
+  if (status === 401) return "not authorized (HTTP 401): the login token was rejected, it may have expired";
+  if (status === 403) return "access denied (HTTP 403)";
+  if (status !== undefined) return `the request failed (HTTP ${status})`;
+  const code = inner?.code ?? inner?.cause?.code ?? error?.code;
+  if (typeof code === "string" && /^E[A-Z_]+$/.test(code)) return `network error (${code}), not a missing item`;
+  return error?.message ? `the request failed: ${error.message}` : "the request failed";
+}

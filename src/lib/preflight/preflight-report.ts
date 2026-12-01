@@ -241,7 +241,14 @@ class PreflightReport {
       );
     }
     if (this.hasConflicts()) {
-      lines.push(ansiColors.red("\n⚠️  Conflicts detected — a real sync would require --overwrite (exit code 1)."));
+      // PROD-3449 #6: with --overwrite already passed, the remaining conflicts are ones it can't settle.
+      lines.push(
+        ansiColors.red(
+          state.overwrite
+            ? "\n⚠️  Conflicts detected that --overwrite doesn't resolve — a real sync would report them as failures (exit code 1)."
+            : "\n⚠️  Conflicts detected — a real sync would require --overwrite (exit code 1)."
+        )
+      );
     }
     lines.push(...this.renderWarnings());
     lines.push(ansiColors.cyan(bar));

@@ -1,4 +1,10 @@
-import { isNetworkError, isTransientError, retryAfterMs, withTransientRetry } from "../transient-retry";
+import {
+  describeRequestFailure,
+  isNetworkError,
+  isTransientError,
+  retryAfterMs,
+  withTransientRetry,
+} from "../transient-retry";
 
 const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
 const netError = (code: string) => Object.assign(new Error(code), { code });
@@ -78,3 +84,29 @@ describe("withTransientRetry (PROD-3449)", () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("describeRequestFailure (PROD-3449 #6)", () => {
+  // The management SDK wraps the axios error in `innerError`.
+  const sdkError = (inner: any) => Object.assign(new Error("Unable to retrieve the content for id: 5"), { innerError: inner });
+
+  it("says 401 is an authorization failure, not a missing item", () => {
+    const reason = describeRequestFailure(sdkError({ response: { status: 401 } }));
+    expect(reason).toMatch(/not authorized \(HTTP 401\)/);
+    expect(reason).not.toMatch(/not found/);
+  });
+
+  it("says a DNS failure is a network error", () => {
+    const reason = describeRequestFailure(sdkError({ code: "ENOTFOUND" }));
+    expect(reason).toBe("network error (ENOTFOUND), not a missing item");
+  });
+
+  it("reports a real 404 as not found", () => {
+    expect(describeRequestFailure(sdkError({ response: { status: 404 } }))).toBe("not found (HTTP 404)");
+  });
+
+  it("falls back to the status or the message", () => {
+    expect(describeRequestFailure({ response: { status: 500 } })).toBe("the request failed (HTTP 500)");
+    expect(describeRequestFailure(new Error("boom"))).toBe("the request failed: boom");
+  });
+});
+

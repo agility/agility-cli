@@ -566,6 +566,149 @@ describe("ContentFieldMapper.mapContentFields", () => {
     });
   });
 
+  describe("PROD-3497: asset URLs inside rich text / HTML", () => {
+    const SRC = "https://cdn.example-custom.com/src-container";
+    const TGT = "https://cdn-usa2.aglty.io/tgt-container";
+
+    // Maps exactly the files listed; anything else on the source container is "known but unmapped".
+    function contextFor(files: Record<string, string>) {
+      const assetMapper = makeAssetMapper({
+        isKnownAssetUrl: jest.fn((url: string) => url.startsWith(SRC) || url.startsWith(TGT)),
+        findSourceFileMapping: jest.fn((url: string) =>
+          files[url] ? { sourceUrl: url, targetUrl: files[url] } : null
+        ),
+        isSourceContainerUrl: jest.fn((url: string) => url.startsWith(SRC + "/")),
+      });
+      return { referenceMapper: makeReferenceMapper(), assetMapper };
+    }
+
+    it("rewrites a mapped <img src> inside a RichTextArea", () => {
+      const context = contextFor({ [`${SRC}/banner.png`]: `${TGT}/banner.png` });
+      const html = `<p style="text-align: center;"><img src="${SRC}/banner.png" width="432" alt="Banner"></p>`;
+      const result = mapper.mapContentFields({ textblob: html }, context);
+      expect(result.mappedFields.textblob).toBe(
+        `<p style="text-align: center;"><img src="${TGT}/banner.png" width="432" alt="Banner"></p>`
+      );
+      expect(result.validationWarnings).toBe(0);
+    });
+
+    it("rewrites every mapped URL in the field, including nested object string fields", () => {
+      const context = contextFor({
+        [`${SRC}/account/empty-state.png`]: `${TGT}/account/empty-state.png`,
+        [`${SRC}/b.png`]: `${TGT}/b.png`,
+      });
+      const fields = {
+        rich: `<img src="${SRC}/account/empty-state.png"><br><img src='${SRC}/b.png'>`,
+        nested: { inner: `<a href="${SRC}/b.png">b</a>` },
+      };
+      const result = mapper.mapContentFields(fields, context);
+      expect(result.mappedFields.rich).toBe(`<img src="${TGT}/account/empty-state.png"><br><img src='${TGT}/b.png'>`);
+      expect(result.mappedFields.nested.inner).toBe(`<a href="${TGT}/b.png">b</a>`);
+    });
+
+    it("keeps the query string and trailing sentence punctuation", () => {
+      const context = contextFor({ [`${SRC}/a.png`]: `${TGT}/a.png` });
+      const result = mapper.mapContentFields(
+        { html: `<img src="${SRC}/a.png?w=400&amp;h=300">`, text: `See ${SRC}/a.png.` },
+        context
+      );
+      expect(result.mappedFields.html).toBe(`<img src="${TGT}/a.png?w=400&amp;h=300">`);
+      expect(result.mappedFields.text).toBe(`See ${TGT}/a.png.`);
+    });
+
+    it("rewrites srcset entries", () => {
+      const context = contextFor({ [`${SRC}/a.png`]: `${TGT}/a.png`, [`${SRC}/a2x.png`]: `${TGT}/a2x.png` });
+      const result = mapper.mapContentFields(
+        { html: `<img srcset="${SRC}/a.png 1x, ${SRC}/a2x.png 2x">` },
+        context
+      );
+      expect(result.mappedFields.html).toBe(`<img srcset="${TGT}/a.png 1x, ${TGT}/a2x.png 2x">`);
+    });
+
+    it("writes a raw space in the mapped target URL as %20", () => {
+      const context = contextFor({ [`${SRC}/photo%201.jpg`]: `${TGT}/photo 1.jpg` });
+      const result = mapper.mapContentFields(
+        { html: `<img srcset="${SRC}/photo%201.jpg 2x">` },
+        context
+      );
+      expect(result.mappedFields.html).toBe(`<img srcset="${TGT}/photo%201.jpg 2x">`);
+    });
+
+    it("keeps a protocol-relative URL protocol-relative", () => {
+      const src = SRC.replace("https:", "");
+      const context = contextFor({ [`${SRC}/a.png`]: `${TGT}/a.png` });
+      const result = mapper.mapContentFields({ html: `<img src="${src}/a.png">` }, context);
+      expect(result.mappedFields.html).toBe(`<img src="${TGT.replace("https:", "")}/a.png">`);
+    });
+
+    it("leaves an unmapped source file pointing at the source and warns (no container guess)", () => {
+      const context = contextFor({});
+      const html = `<img src="${SRC}/never-uploaded.png">`;
+      const result = mapper.mapContentFields({ html }, context);
+      expect(result.mappedFields.html).toBe(html);
+      expect(result.validationWarnings).toBe(1);
+    });
+
+    it("reads a quoted src whole: unencoded space and parens in the file name", () => {
+      const context = contextFor({
+        [`${SRC}/photo 1.jpg`]: `${TGT}/photo 1.jpg`,
+        [`${SRC}/Screenshot%20(3).png`]: `${TGT}/Screenshot%20(3).png`,
+      });
+      const result = mapper.mapContentFields(
+        { html: `<img src="${SRC}/photo 1.jpg"><img src='${SRC}/Screenshot%20(3).png'>` },
+        context
+      );
+      expect(result.mappedFields.html).toBe(`<img src="${TGT}/photo%201.jpg"><img src='${TGT}/Screenshot%20(3).png'>`);
+      expect(result.validationWarnings).toBe(0);
+    });
+
+    it("trims a glued HTML entity and an unbalanced closing paren off a bare URL", () => {
+      const context = contextFor({ [`${SRC}/a.png`]: `${TGT}/a.png`, [`${SRC}/b_(1).png`]: `${TGT}/b_(1).png` });
+      const result = mapper.mapContentFields(
+        { text: `see ${SRC}/a.png&nbsp;now (or ${SRC}/a.png). Also ${SRC}/b_(1).png` },
+        context
+      );
+      expect(result.mappedFields.text).toBe(`see ${TGT}/a.png&nbsp;now (or ${TGT}/a.png). Also ${TGT}/b_(1).png`);
+    });
+
+    it("counts an unmapped quoted URL once, not once per pass", () => {
+      const context = contextFor({});
+      const result = mapper.mapContentFields({ html: `<img src="${SRC}/missing.png">` }, context);
+      expect(result.validationWarnings).toBe(1);
+    });
+
+    it("maps a single URL value that has surrounding whitespace, keeping the whitespace", () => {
+      const context = contextFor({});
+      context.assetMapper.getAssetMappingByMediaUrl.mockReturnValue({ sourceUrl: `${SRC}/a.png`, targetUrl: `${TGT}/a.png` });
+      const result = mapper.mapContentFields({ heroUrl: ` ${SRC}/a.png\n` }, context);
+      expect(result.mappedFields.heroUrl).toBe(` ${TGT}/a.png\n`);
+    });
+
+    it("leaves non-asset links alone without warnings", () => {
+      const context = contextFor({});
+      const html = `<a href="https://www.example.com/promotions">Promotions</a>`;
+      const result = mapper.mapContentFields({ html }, context);
+      expect(result.mappedFields.html).toBe(html);
+      expect(result.validationWarnings).toBe(0);
+    });
+
+    it("never rewrites a non-asset host, even if its path matches a mapped file", () => {
+      const context = contextFor({});
+      context.assetMapper.findSourceFileMapping.mockReturnValue({ sourceUrl: `${SRC}/a.png`, targetUrl: `${TGT}/a.png` });
+      const html = `<a href="https://www.example.com/src-container/a.png">x</a>`;
+      const result = mapper.mapContentFields({ html }, context);
+      expect(result.mappedFields.html).toBe(html);
+    });
+
+    it("still sends a single URL value through the existing whole-URL path", () => {
+      const context = contextFor({});
+      context.assetMapper.getAssetMappingByMediaUrl.mockReturnValue({ sourceUrl: `${SRC}/a.png`, targetUrl: `${TGT}/a.png` });
+      const result = mapper.mapContentFields({ heroUrl: `${SRC}/a.png` }, context);
+      expect(result.mappedFields.heroUrl).toBe(`${TGT}/a.png`);
+      expect(context.assetMapper.findSourceFileMapping).not.toHaveBeenCalled();
+    });
+  });
+
   describe("URL link object fields (href/target/text)", () => {
     it("remaps the href of an Agility URL field that points at a source asset URL", () => {
       // Agility's "URL" field type produces an object of shape { href, target, text }.

@@ -4,6 +4,15 @@ import { ContentItemMapper } from "lib/mappers/content-item-mapper";
 import { AssetMapper } from "lib/mappers/asset-mapper";
 import { getLinkedContentCompanionFields, findFieldKey } from "./linked-content-companion-fields";
 
+// PROD-3497: a URL inside text/HTML: optional scheme, host, then the path up to the first character
+// that ends a URL in HTML or prose (quote, angle bracket, whitespace). Parens are allowed, since file
+// names like "Screenshot (3).png" use them; an unbalanced closing paren is trimmed off afterwards.
+const EMBEDDED_URL = /(?:https?:)?\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>\\[\]{}|^`]*/gi;
+// A quoted src/href value is read whole, so an unencoded space in a file name stays part of the URL.
+const URL_ATTRIBUTE = /(\b(?:src|href|data-src|poster)\s*=\s*)(["'])([^"'<>]*)\2/gi;
+// An HTML entity glued to the end of a bare URL (".../a.png&nbsp;more") isn't part of it.
+const TRAILING_ENTITY = /&(?:[a-z]+|#\d+|#x[0-9a-f]+);/i;
+
 export function createContentFieldMapper() {
   return new ContentFieldMapper();
 }
@@ -136,11 +145,20 @@ export class ContentFieldMapper {
       errors += contentMappingResult.errors;
     }
     // Handle URL fields with potential asset references
-    else if (typeof fieldValue === "string" && this.isAssetUrl(fieldValue, context)) {
-      const urlMappingResult = this.mapAssetUrlString(fieldValue, context);
-      mappedValue = urlMappingResult.mappedValue;
+    else if (typeof fieldValue === "string" && this.isSingleUrl(fieldValue) && this.isAssetUrl(fieldValue.trim(), context)) {
+      const trimmed = fieldValue.trim();
+      const urlMappingResult = this.mapAssetUrlString(trimmed, context);
+      const start = fieldValue.indexOf(trimmed);
+      mappedValue =
+        fieldValue.slice(0, start) + urlMappingResult.mappedValue + fieldValue.slice(start + trimmed.length);
       warnings += urlMappingResult.warnings;
       errors += urlMappingResult.errors;
+    }
+    // PROD-3497: asset URLs inside HTML or other text (rich text <img src>, links, srcset)
+    else if (typeof fieldValue === "string" && context?.assetMapper && fieldValue.includes("//")) {
+      const embeddedResult = this.mapEmbeddedAssetUrls(fieldValue, context);
+      mappedValue = embeddedResult.mappedValue;
+      warnings += embeddedResult.warnings;
     }
     // Handle nested objects recursively
     else if (typeof fieldValue === "object" && fieldValue !== null) {
@@ -378,6 +396,94 @@ export class ContentFieldMapper {
     const hasReferenceName = "referencename" in fieldValue || "referenceName" in fieldValue;
     const hasSortIds = "sortids" in fieldValue;
     return hasPositiveContentId && !hasReferenceName && !hasSortIds;
+  }
+
+  /**
+   * The whole value is one URL (possibly with unencoded spaces in the file name), not text that
+   * contains URLs. HTML, quotes or a second URL send it to mapEmbeddedAssetUrls instead.
+   */
+  private isSingleUrl(value: string): boolean {
+    const trimmed = value.trim();
+    if (!/^(?:https?:)?\/\//i.test(trimmed)) return false;
+    if (/[<>"']/.test(trimmed)) return false;
+    return !/\s(?:https?:)?\/\//i.test(trimmed);
+  }
+
+  /**
+   * PROD-3497: rewrite every source asset URL inside a text value (rich text, HTML, plain text) to
+   * the target asset it was uploaded as. Only a URL whose own file is mapped is rewritten (exact
+   * URL, or the same file through another host); there is no container-prefix guess, so a file
+   * that never reached the target is left pointing at the source rather than at a missing target
+   * file. One warning per source-container URL left unmapped. A file that failed to upload in this
+   * run never gets here: the batch processor holds back the item first (PROD-3449).
+   */
+  private mapEmbeddedAssetUrls(
+    text: string,
+    context: ContentFieldMappingContext
+  ): { mappedValue: string; warnings: number } {
+    let warnings = 0;
+    const resolve = (url: string): string | null => {
+      const protocolRelative = url.startsWith("//");
+      const lookup = protocolRelative ? `https:${url}` : url;
+      const mapping = context.assetMapper.findSourceFileMapping(lookup);
+      if (mapping?.targetUrl && this.isAssetUrl(lookup, context)) {
+        // Mapping URLs can hold raw spaces ("photo 1.jpg"); in text they must stay encoded, or the
+        // URL ends at the space (srcset splits on it, a plain-text link breaks).
+        const encoded = mapping.targetUrl.replace(/ /g, "%20");
+        return protocolRelative ? encoded.replace(/^https?:/i, "") : encoded;
+      }
+      if (!mapping && context.assetMapper.isSourceContainerUrl(lookup) && this.isAssetUrl(lookup, context)) warnings++;
+      return null;
+    };
+    // Query string / fragment (e.g. ?w=400, &amp;h=300 in HTML) stays as written.
+    const splitSuffix = (url: string): [string, string] => {
+      const cut = url.search(/[?#]/);
+      return cut === -1 ? [url, ""] : [url.slice(0, cut), url.slice(cut)];
+    };
+
+    // 1. Quoted src/href values, read whole (spaces, parens).
+    const counted = new Set<string>();
+    let mappedValue = text.replace(URL_ATTRIBUTE, (match, prefix: string, quote: string, value: string) => {
+      const trimmed = value.trim();
+      if (!/^(?:https?:)?\/\/\S/i.test(trimmed) || /\s(?:https?:)?\/\//i.test(trimmed)) return match;
+      const [base, suffix] = splitSuffix(trimmed);
+      const before = warnings;
+      const target = resolve(base);
+      if (!target) {
+        // Pass 2 sees this URL again; count its warning once.
+        if (warnings > before) counted.add(base);
+        return match;
+      }
+      return `${prefix}${quote}${value.replace(trimmed, target + suffix)}${quote}`;
+    });
+
+    // 2. Every other URL in the text (srcset, plain text, unquoted attributes).
+    mappedValue = mappedValue.replace(EMBEDDED_URL, (match) => {
+      let [base, suffix] = splitSuffix(match);
+      const entity = suffix === "" ? base.search(TRAILING_ENTITY) : -1;
+      if (entity !== -1) {
+        suffix = base.slice(entity);
+        base = base.slice(0, entity);
+      }
+      // Sentence punctuation or an unbalanced ")" after a bare URL ("(see https://…/a.png).") isn't part of it.
+      if (suffix === "") {
+        let end = base.length;
+        for (;;) {
+          const last = base.charAt(end - 1);
+          const head = base.slice(0, end);
+          if (/[.,;:!]/.test(last)) end--;
+          else if (last === ")" && (head.match(/\(/g) || []).length < (head.match(/\)/g) || []).length) end--;
+          else break;
+        }
+        suffix = base.slice(end);
+        base = base.slice(0, end);
+      }
+      const before = warnings;
+      const target = resolve(base);
+      if (!target && counted.has(base)) warnings = before;
+      return target ? target + suffix : match;
+    });
+    return { mappedValue, warnings };
   }
 
   private mapAssetUrlString(
