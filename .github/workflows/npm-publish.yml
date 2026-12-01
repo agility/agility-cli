@@ -4,9 +4,15 @@ on:
   push:
     tags:
       - "v*"
+  # What runs the sync permutation test (10 to 15 minutes on leased dev instances):
+  # - v* tag push of a prerelease (v1.3.4-beta.2): no sync test. Unit tests, build, publish to beta.
+  # - v* tag push of a plain version (v1.3.4): sync test on the tag's build, then publish to beta.
+  # - promote to latest: sync test on the published version, then move latest.
+  # So nothing reaches latest without passing it, and betas ship in minutes.
+  #
   # From the Actions tab ("Run workflow"):
   # - promote: point a dist-tag at an already-published version, instead of running
-  #   `npm dist-tag add` locally.
+  #   `npm dist-tag add` locally. To latest, it runs the sync test first.
   # - publish-untested: publish an existing v* tag to the beta dist-tag WITHOUT the sync
   #   permutation test, for when the dev instances the test leases are down. Admin use only.
   workflow_dispatch:
@@ -33,8 +39,8 @@ on:
         default: latest
 
 jobs:
-  # A v* tag push: check the tag, run the sync permutation test on the tag's build, and publish
-  # only if it passed. Nothing reaches npm (or gets a dist-tag) untested on dev.
+  # A v* tag push: check the tag; for a plain version, run the sync permutation test on the tag's
+  # build and publish only if it passed. A prerelease (a "-" in the version) skips the sync test.
   check-version:
     name: Check the tag matches package.json
     if: github.event_name == 'push'
@@ -57,6 +63,8 @@ jobs:
   sync-test:
     name: Sync permutation test
     needs: check-version
+    # Prereleases skip it; promoting to latest runs it (sync-test-promote below).
+    if: ${{ !contains(github.ref_name, '-') }}
     uses: ./.github/workflows/sync-permutation.yml
     with:
       tier: beta
@@ -67,7 +75,12 @@ jobs:
 
   publish:
     name: Build and publish to npm
-    needs: sync-test
+    needs: [check-version, sync-test]
+    # A plain version needs the sync test to pass; a prerelease skips it (and runs the unit tests).
+    if: >-
+      ${{ always() && github.event_name == 'push' && needs.check-version.result == 'success' &&
+      (needs.sync-test.result == 'success' ||
+      (needs.sync-test.result == 'skipped' && contains(github.ref_name, '-'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -90,6 +103,10 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Unit tests (prerelease, which skips the sync test)
+        if: contains(github.ref_name, '-')
+        run: npx jest src/core src/lib --no-coverage
 
       # Always publish under the beta dist-tag. Promote to latest with the
       # "Run workflow" button on this workflow (the promote job below).
@@ -164,9 +181,27 @@ jobs:
           echo "⚠️ @agility/cli@$VERSION was published to beta WITHOUT the sync permutation test." >> "$GITHUB_STEP_SUMMARY"
           npm view @agility/cli dist-tags
 
+  # Promoting to latest: run the sync permutation test on the published version first.
+  sync-test-promote:
+    name: Sync permutation test before promoting to latest
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'promote' && inputs.dist_tag == 'latest'
+    uses: ./.github/workflows/sync-permutation.yml
+    with:
+      tier: beta
+      cli_version: ${{ inputs.version }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+
   promote:
     name: Promote ${{ inputs.version }} to ${{ inputs.dist_tag }}
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'promote'
+    needs: sync-test-promote
+    # To latest only after the sync test passed; to beta right away (the test is skipped).
+    if: >-
+      ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'promote' &&
+      (needs.sync-test-promote.result == 'success' ||
+      (inputs.dist_tag != 'latest' && needs.sync-test-promote.result == 'skipped')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -206,9 +241,7 @@ jobs:
       - name: Check the version is published
         run: npm view "@agility/cli@$VERSION" version | grep -qx "$VERSION" || { echo "@agility/cli@$VERSION is not on npm."; exit 1; }
 
-      # No separate test check: the sync permutation test gates a tag-push publish. (Versions
-      # published before that, 1.2.2 and earlier, and any published with publish-untested,
-      # never went through it.)
+      # To latest, sync-test-promote has just run the sync permutation test on this version.
       - name: Promote
         run: npm dist-tag add "@agility/cli@$VERSION" "$DIST_TAG"
 
