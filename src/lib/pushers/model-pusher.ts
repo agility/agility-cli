@@ -181,9 +181,40 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   // halting would be a false positive that blocks the whole sync over stale mapping residue. Ignore
   // those silently and continue.
   const liveSourceIDs = new Set<number>(models.map((m) => m.id));
-  const duplicateMappings = referenceMapper
+  let duplicateMappings = referenceMapper
     .getDuplicateSourceReferenceNames()
     .filter((d) => d.sourceIDs.some((id) => liveSourceIDs.has(id)));
+
+  // PROD-3449 #4: in an unscoped run the pull holds every source model, so a record whose source ID
+  // isn't in it is for a model deleted on the source. When exactly one record for the name is live,
+  // the dead ones are just leftovers: drop them (the target models they point at are not touched)
+  // and carry on, instead of stopping the whole sync. A scoped run (--models, --pages, --containers)
+  // can't tell deleted from out of scope, so it still stops.
+  const scopedRun =
+    !!(state.models && state.models.trim()) ||
+    !!(state.modelsWithDeps && state.modelsWithDeps.trim()) ||
+    !!(state.pages && state.pages.trim()) ||
+    !!(state.containers && state.containers.trim());
+  if (!scopedRun && duplicateMappings.length > 0) {
+    const prunable = duplicateMappings.filter((d) => d.sourceIDs.filter((id) => liveSourceIDs.has(id)).length === 1);
+    const deadIDs = prunable.reduce<number[]>(
+      (ids, d) => ids.concat(d.sourceIDs.filter((id) => !liveSourceIDs.has(id))),
+      []
+    );
+    const removed = referenceMapper.removeMappingsBySourceIDs(deadIDs, !state.preflight);
+    for (const record of removed) {
+      const detail =
+        `${state.preflight ? "would remove" : "removed"} stale model mapping: source model ${record.sourceID} ` +
+        `no longer exists on the source (target model ${record.targetID} "${record.targetReferenceName}" is left as is)`;
+      logger.log("WARN", `[Model] ${record.sourceReferenceName}: ${detail}`);
+      console.log(ansiColors.yellow(`⚠️  [Model] ${record.sourceReferenceName}: ${detail}`));
+      if (state.preflight) {
+        preflightReport.record({ phase: "Models", action: "update", name: record.sourceReferenceName, detail });
+      }
+    }
+    duplicateMappings = duplicateMappings.filter((d) => prunable.indexOf(d) === -1);
+  }
+
   if (duplicateMappings.length > 0) {
     const detail = duplicateMappings
       .map((d) => `"${d.referenceName}" (source IDs: ${d.sourceIDs.join(", ")})`)

@@ -211,12 +211,11 @@ describe("pushModels — source-side rename orphans a mapping and halts the sync
 
 // ─── pushModels — duplicate reference-name mapping halts the sync (PROD-1492) ──────
 
-describe("pushModels — deleted-and-recreated model leaves a duplicate mapping and halts the sync (PROD-1492)", () => {
-  it('throws "Model validation failed" (and writes nothing) when a live model shares a reference name with a dead duplicate record', async () => {
+describe("pushModels — deleted-and-recreated model leaves a duplicate mapping (PROD-1492, PROD-3449 #4)", () => {
+  // Seed the mapping exactly as it looks after a deleted-and-recreated source model (the PROD-1492
+  // PromoBanner case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
+  async function seedDeletedAndRecreated() {
     const { ModelMapper } = await import("lib/mappers/model-mapper");
-
-    // Seed the mapping exactly as it looks after a deleted-and-recreated source model (the PROD-1492
-    // PromoBanner case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
     const seeder = new ModelMapper(state.sourceGuid, state.targetGuid);
     seeder.addMapping(
       { id: 46, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
@@ -226,29 +225,50 @@ describe("pushModels — deleted-and-recreated model leaves a duplicate mapping 
       { id: 48, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any,
       { id: 139, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any
     );
+    // The live model (48) still exists on the source; the dead record (46) is the stale duplicate.
+    const liveModel = makeModel({ id: 48, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    const targetModel = makeModel({ id: 139, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    return { liveModel, targetModel };
+  }
 
-    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 999 }));
-    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+  async function mappedSourceIDs(): Promise<number[]> {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    return new ModelMapper(state.sourceGuid, state.targetGuid)
+      .loadMapping()
+      .map((m: any) => m.sourceID)
+      .sort((a: number, b: number) => a - b);
+  }
 
+  it("PROD-3449 #4: an unscoped run removes the dead record and continues", async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
     const { pushModels } = await import("../model-pusher");
 
-    // The live model (48) still exists on the source; the dead record (46) is the stale duplicate.
-    const liveModel = makeModel({
-      id: 48,
-      referenceName: "PromoBanner",
-      lastModifiedDate: new Date(2025, 5, 1).toISOString(),
-    });
-    const targetModel = makeModel({
-      id: 139,
-      referenceName: "PromoBanner",
-      lastModifiedDate: new Date(2025, 5, 1).toISOString(),
-    });
+    await expect(pushModels([liveModel], [targetModel])).resolves.toEqual(expect.objectContaining({ status: "success" }));
+    expect(await mappedSourceIDs()).toEqual([48]);
+  });
 
-    // The integrity gate must detect the duplicate reference name and stop the whole sync with a
-    // "Model validation failed" error — before any model is written.
+  it('a scoped run (--models) still throws "Model validation failed" and writes nothing', async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    setState({ models: "PromoBanner" } as any);
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 999 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    // Out of scope looks the same as deleted, so the gate can't prune and must stop the sync.
     await expect(pushModels([liveModel], [targetModel])).rejects.toThrow(/Model validation failed/);
-
     expect(saveModel).not.toHaveBeenCalled();
+    expect(await mappedSourceIDs()).toEqual([46, 48]);
+  });
+
+  it("preflight reports the removal but leaves the mapping file alone", async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    setState({ preflight: true } as any);
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    await expect(pushModels([liveModel], [targetModel])).resolves.toEqual(expect.objectContaining({ status: "success" }));
+    expect(await mappedSourceIDs()).toEqual([46, 48]);
   });
 
   it("does NOT halt when both duplicate records are for a model deleted outright (neither source ID is live)", async () => {
