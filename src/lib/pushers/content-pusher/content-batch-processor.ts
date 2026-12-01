@@ -45,6 +45,21 @@ interface PreparedContentPayload {
  *
  * This ensures consistent use of the new versioning logic and eliminates duplicate filtering.
  */
+/** PROD-3449: throw (failing the item) when it uses an asset whose upload failed in this run. */
+function assertNoFailedAssets(contentItem: mgmtApi.ContentItem): void {
+  const failedAssetRefs = failedAssets.findReferences(contentItem.fields || {});
+  if (failedAssetRefs.length === 0) return;
+  const detail = failedAssetRefs
+    .slice(0, 5)
+    .map((r) => `${r.path} → ${r.asset.fileName} (mediaID ${r.asset.mediaID}: ${r.asset.error})`)
+    .join("; ");
+  const more = failedAssetRefs.length > 5 ? ` (+${failedAssetRefs.length - 5} more)` : "";
+  throw new Error(
+    `Uses asset(s) that failed to upload in this run: ${detail}${more}. ` +
+      `Not pushed, so it isn't saved without them; the next sync pushes it once the asset uploads.`
+  );
+}
+
 export class ContentBatchProcessor {
   private config: ContentBatchConfig;
   // PROD-2306: lazily-built, lower-cased set of linked-list/container reference names
@@ -380,19 +395,67 @@ export class ContentBatchProcessor {
     const containerMapper = new ContainerMapper(sourceGuid, targetGuid);
     const assetMapper = new AssetMapper(sourceGuid, targetGuid);
 
-    for (let contentItem of contentBatch) {
-      if (contentItem.properties.definitionName.toLowerCase() === "richtextarea" && contentItem.fields.textblob) {
-        //if this is a RichText item, we don't need to do the extra processing - just upload it as is
+    const failPrepare = (contentItem: mgmtApi.ContentItem, error: any) => {
+      const prepareError = error?.message || "payload preparation failed";
 
+      console.error(
+        ansiColors.red(
+          `✗ Failed to prepare content item ${contentItem.contentID} (${contentItem.properties?.referenceName ?? "unknown"}) - ${prepareError}`
+        )
+      );
+
+      // PROD-2533: this previously went to the console only, so the push log carried no line
+      // at the point an item was skipped - the failure surfaced later, and only as prose
+      // inside a page's dropped-module message ("content ... failed earlier"). Log it here so
+      // the cause is greppable in the log file at the moment it happens.
+      logger.content.error(contentItem, prepareError, this.config.locale, targetGuid);
+
+      // PROD-2310: this item will never reach the target — it's a failure, not a
+      // benign skip. Counting it only as `skippedCount` meant it never affected
+      // totalFailed/the sync exit code, even though the item didn't sync.
+      failedItems.push({
+        originalContent: contentItem,
+        error: prepareError,
+      });
+    };
+
+    for (let contentItem of contentBatch) {
+      if (contentItem.properties.definitionName.toLowerCase() === "richtextarea" && typeof contentItem.fields?.textblob === "string") {
+        // A RichTextArea item skips the model/field-definition work below (it has no custom fields),
+        // but not the asset handling: PROD-3497, its textblob's <img src> kept pointing at the
+        // source container, and PROD-3449, an image that failed to upload must hold it back.
         //see if it's already mapped
         const existingMapping = this.config.referenceMapper.getContentItemMappingByContentID(
           contentItem.contentID,
           "source"
         );
 
+        let mappingResult: { mappedFields: any; validationWarnings: number };
+        try {
+          assertNoFailedAssets(contentItem);
+          const { ContentFieldMapper } = await import("../../content/content-field-mapper");
+          mappingResult = new ContentFieldMapper().mapContentFields(contentItem.fields, {
+            referenceMapper: this.config.referenceMapper,
+            assetMapper,
+            apiClient: this.config.apiClient,
+            targetGuid: this.config.targetGuid,
+          });
+        } catch (error: any) {
+          failPrepare(contentItem, error);
+          continue;
+        }
+        if (mappingResult.validationWarnings > 0) {
+          console.warn(
+            ansiColors.yellow(
+              `⚠️  ${contentItem.properties.referenceName}: ${mappingResult.validationWarnings} source asset URL(s) in the text have no uploaded asset and still point at the source`
+            )
+          );
+        }
+
         const payload = {
           ...contentItem, // Start with original content item
           contentID: existingMapping ? existingMapping.targetContentID : -1,
+          fields: mappingResult.mappedFields,
         };
 
         const targetExists =
@@ -535,18 +598,7 @@ export class ContentBatchProcessor {
           // doesn't exist, and the target saves the item without the image. Its mapping would then
           // record the source version, so later runs skip it and never repair it. Failing it here
           // leaves the mapping as it was, so the next run (after the asset uploads) pushes it again.
-          const failedAssetRefs = failedAssets.findReferences(contentItem.fields || {});
-          if (failedAssetRefs.length > 0) {
-            const detail = failedAssetRefs
-              .slice(0, 5)
-              .map((r) => `${r.path} → ${r.asset.fileName} (mediaID ${r.asset.mediaID}: ${r.asset.error})`)
-              .join("; ");
-            const more = failedAssetRefs.length > 5 ? ` (+${failedAssetRefs.length - 5} more)` : "";
-            throw new Error(
-              `Uses asset(s) that failed to upload in this run: ${detail}${more}. ` +
-                `Not pushed, so it isn't saved without them; the next sync pushes it once the asset uploads.`
-            );
-          }
+          assertNoFailedAssets(contentItem);
 
           // STEP 4: Check if content already exists using reference mapper (since filtering already happened)
           const existingMapping = this.config.referenceMapper.getContentItemMappingByContentID(
@@ -658,27 +710,7 @@ export class ContentBatchProcessor {
                 : undefined,
           });
         } catch (error: any) {
-          const prepareError = error.message || "payload preparation failed";
-
-          console.error(
-            ansiColors.red(
-              `✗ Failed to prepare content item ${contentItem.contentID} (${contentItem.properties?.referenceName ?? "unknown"}) - ${prepareError}`
-            )
-          );
-
-          // PROD-2533: this previously went to the console only, so the push log carried no line
-          // at the point an item was skipped - the failure surfaced later, and only as prose
-          // inside a page's dropped-module message ("content ... failed earlier"). Log it here so
-          // the cause is greppable in the log file at the moment it happens.
-          logger.content.error(contentItem, prepareError, this.config.locale, targetGuid);
-
-          // PROD-2310: this item will never reach the target — it's a failure, not a
-          // benign skip. Counting it only as `skippedCount` meant it never affected
-          // totalFailed/the sync exit code, even though the item didn't sync.
-          failedItems.push({
-            originalContent: contentItem,
-            error: prepareError,
-          });
+          failPrepare(contentItem, error);
           continue;
         }
       }

@@ -766,6 +766,19 @@ async function adoptTargetPage({
   // pages to one target page.
   const mappedTo = pageMapper.getPageMappingByPageID(candidate.pageID, "target");
   if (mappedTo) {
+    // PROD-3449 #3: the source page it's mapped to now has another name. If this sync renames the
+    // target page to match, the path is free on the next run; it may not (a conflict, a target-side
+    // edit that is kept, a failed save), so the message names both outcomes rather than promising one.
+    const blocker = pageMapper.getMappedEntity(mappedTo, "source");
+    const targetName = candidate.path.split("/").filter(Boolean).pop() || "";
+    if (blocker?.name && targetName && blocker.name.toLowerCase() !== targetName.toLowerCase()) {
+      return refuse(
+        `can't be created yet: the target page at ${candidate.path} (page ${candidate.pageID}) is mapped to ` +
+          `source page ${mappedTo.sourcePageID}, which is now "${blocker.name}". If this sync renames the target page ` +
+          `to match, run the sync again to create it; if it doesn't, rename one of them or correct the page mappings. ` +
+          `${targetUrl}`
+      );
+    }
     return refuse(
       `can't be created: the target already has a page at ${candidate.path} ` +
         `(page ${candidate.pageID}), and it is mapped to source page ${mappedTo.sourcePageID}. ` +
