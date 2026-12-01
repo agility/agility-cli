@@ -91,10 +91,20 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Always publish under the beta dist-tag. Promote to latest with the
+      # Publish under a pre-release dist-tag, never latest. Promote to latest with the
       # "Run workflow" button on this workflow (the promote job below).
+      #   X.Y.Z and X.Y.Z-beta.N  -> beta   (the 2.0 line)
+      #   X.Y.Z-alpha.N           -> alpha  (the 3.0 line, PROD-3288; kept off beta so the 2.0 beta is untouched)
       - name: Publish
-        run: npm publish --access public --tag beta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          case "$VERSION" in
+            *-alpha.*) DIST_TAG=alpha ;;
+            *-*) [[ "$VERSION" == *-beta.* ]] || { echo "Pre-release $VERSION must be -beta.N or -alpha.N."; exit 1; }; DIST_TAG=beta ;;
+            *) DIST_TAG=beta ;;
+          esac
+          echo "Publishing $VERSION to the $DIST_TAG dist-tag"
+          npm publish --access public --tag "$DIST_TAG"
 
   # Manual publish of an existing v* tag, skipping the sync permutation test. Lives in this
   # file because npm's trusted publisher only accepts publishes from npm-publish.yml.

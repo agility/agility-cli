@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as fs from "fs";
 import * as agilitySync from "@agility/content-sync";
+import { applyFetchSource, getFetchSource } from "../shared/fetch-source";
 import { state, getApiKeysForGuid, getLoggerForGuid } from "core/state";
 import { fileOperations } from "core/fileOperations";
 import { handleSyncToken } from "./sync-token-handler";
@@ -86,6 +87,8 @@ export async function downloadSyncSDKByLocaleAndChannel(guid: string, channel: s
   const auth = new Auth();
   const fetchUrl = auth.determineFetchUrl(guid);
   const baseUrlWithGuid = `${fetchUrl}/${guid}`;
+  // Sent to the Fetch API as the Agility-Source header (agility-cli/<version>, or AGILITY_SOURCE).
+  const source = getFetchSource();
   const agilityConfig = {
     guid: guid,
     apiKey: apiKey,
@@ -93,6 +96,7 @@ export async function downloadSyncSDKByLocaleAndChannel(guid: string, channel: s
     languages: [locale],
     channels: [channel],
     baseUrl: baseUrlWithGuid,
+    source,
     store: {
       interface: storeInterfaceFileSystem,
       options: {
@@ -116,6 +120,8 @@ export async function downloadSyncSDKByLocaleAndChannel(guid: string, channel: s
   // Create the sync client const agilitySync = await import("@agility/content-sync");using dynamic import with flexible export handling
 
   const syncClient = agilitySync.getSyncClient(agilityConfig);
+  // Older @agility/content-sync versions ignore `source`; set the header on its Fetch client directly.
+  applyFetchSource((syncClient as any).agilityClient, source);
 
   // Content Sync SDK handles pages, containers, content, sitemaps, redirections
   await syncClient.runSync();
