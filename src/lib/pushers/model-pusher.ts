@@ -43,7 +43,16 @@ function modelKindName(model: mgmtApi.Model): string {
  * sides but as different kinds (content vs component/module). Agility forbids content and component
  * models from sharing a reference name, so this can never be created; the user must reconcile it.
  */
-function crossKindCollisionMessage(source: mgmtApi.Model, target: mgmtApi.Model): string {
+function crossKindCollisionMessage(source: mgmtApi.Model, target: mgmtApi.Model, renamedTo?: string): string {
+  // PROD-3449 #3: the target model in the way is mapped to a source model that was renamed, so this
+  // run renames it and the name is free on the next run. Nothing needs renaming or removing.
+  if (renamedTo) {
+    return (
+      `Model "${source.referenceName}" can't be created yet: the target's ${modelKindName(target)} model with that ` +
+      `reference name is mapped to source model "${renamedTo}", which this run renames. ` +
+      `Run the sync again to create it.`
+    );
+  }
   return (
     `Model "${source.referenceName}" is a ${modelKindName(source)} model on the source, but a ` +
     `${modelKindName(target)} model with that reference name already exists on the target. ` +
@@ -240,7 +249,7 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   let shouldSkip: { model: mgmtApi.Model; reason: string }[] = [];
   let stubCreated = [];
   // PROD-2315: same reference name on both sides but a different kind (content vs component).
-  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model }[] = [];
+  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model; renamedTo?: string }[] = [];
 
   // PROD-2250: process source models that already have a mapping before brand-new
   // (unmapped) models. Reconciling existing target models first — using their known
@@ -363,7 +372,14 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
         ? targetData.find((t) => t.referenceName === sourceModel.referenceName) || null
         : null;
     if (crossKindTarget) {
-      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget });
+      // PROD-3449 #3: is it mapped to a source model that now has another name (renamed this run)?
+      const blockerMapping = referenceMapper.getModelMappingByID(crossKindTarget.id, "target");
+      const blockerSource = blockerMapping ? models.find((m) => m.id === blockerMapping.sourceID) : undefined;
+      const renamedTo =
+        blockerSource && blockerSource.referenceName.toLowerCase() !== crossKindTarget.referenceName.toLowerCase()
+          ? blockerSource.referenceName
+          : undefined;
+      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget, renamedTo });
       continue;
     }
 
@@ -476,12 +492,12 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
       });
     }
     // PROD-2315: preview cross-kind collisions as conflicts (a real run would fail them).
-    for (const { model, target } of crossKindConflicts) {
+    for (const { model, target, renamedTo } of crossKindConflicts) {
       preflightReport.record({
         phase: "Models",
         action: "conflict",
         name: model.referenceName,
-        detail: crossKindCollisionMessage(model, target),
+        detail: crossKindCollisionMessage(model, target, renamedTo),
       });
     }
     return {
@@ -548,8 +564,8 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   // PROD-2315: cross-kind reference-name collisions can never be created (Agility forbids content and
   // component models sharing a name). Fail them with an actionable message that reaches the ERROR
   // SUMMARY, rather than attempting a create that is guaranteed to 409.
-  for (const { model, target } of crossKindConflicts) {
-    const message = crossKindCollisionMessage(model, target);
+  for (const { model, target, renamedTo } of crossKindConflicts) {
+    const message = crossKindCollisionMessage(model, target, renamedTo);
     logger.model.error(model, new Error(message), targetGuid);
     failed++;
     failureDetails.push({ name: model.referenceName, error: message, type: "model", guid: sourceGuid });

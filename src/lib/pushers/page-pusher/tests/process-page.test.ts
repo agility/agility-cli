@@ -1125,6 +1125,31 @@ describe("processPage — a target page already at the path, with no mapping (PR
     expect(apiClient.pageMethods.savePage).not.toHaveBeenCalled();
   });
 
+  // PROD-3449 #3: the source page 42 it's mapped to is still called "events": a real clash.
+  it("tells the user to rename or remap when the other source page still has that name", async () => {
+    const pageMapper = mapperWithRows([[42, 70]]);
+    pageMapper.getMappedEntity = jest.fn((m: any, type: string) =>
+      !m ? null : type === "source" ? { pageID: m.sourcePageID, name: "events" } : targetPage(m.targetPageID, 7)
+    );
+    const result = await processPage(makeProps({ page: folder(), pageMapper, apiClient: apiWithTarget() }));
+    expect(result.status).toBe("failure");
+    expect(result.error).toContain("Rename one of them, or correct the page mappings");
+  });
+
+  // PROD-3449 #3: source page 42 was renamed, so this run renames target page 70 and frees /events.
+  it("tells the user to run the sync again when the other source page was renamed", async () => {
+    const pageMapper = mapperWithRows([[42, 70]]);
+    pageMapper.getMappedEntity = jest.fn((m: any, type: string) =>
+      !m ? null : type === "source" ? { pageID: m.sourcePageID, name: "past-events" } : targetPage(m.targetPageID, 7)
+    );
+    const apiClient = apiWithTarget();
+    const result = await processPage(makeProps({ page: folder(), pageMapper, apiClient }));
+    expect(result.status).toBe("failure");
+    expect(result.error).toContain('is now "past-events" and is renamed by this run. Run the sync again to create it.');
+    expect(result.error).not.toContain("Rename one of them");
+    expect(apiClient.pageMethods.savePage).not.toHaveBeenCalled();
+  });
+
   it("refuses a same-named target page of a different type", async () => {
     const staticPage = makePage({ pageID: 30, name: "events", pageType: "static" });
     const pageMapper = mapperWithRows([]);

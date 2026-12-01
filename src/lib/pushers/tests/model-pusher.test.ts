@@ -612,6 +612,30 @@ describe("pushModels — cross-kind reference-name collision (PROD-2315)", () =>
     expect(result.failureDetails![0].error).toMatch(/content model with that reference name already exists/);
   });
 
+  it("PROD-3449 #3: says to run the sync again when the target model in the way is being renamed by this run", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    // Source content model 103 was renamed LinkCard -> LinkCardLegacy; target 500 still has the old
+    // name. The source now has a new component model called LinkCard.
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1 });
+    const newComponent = makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 });
+    const target = makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 });
+
+    const result = await pushModels([renamed, newComponent], [target]);
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toBe(
+      'Model "LinkCard" can\'t be created yet: the target\'s content model with that reference name is mapped to ' +
+        'source model "LinkCardLegacy", which this run renames. Run the sync again to create it.'
+    );
+  });
+
   it("labels a List-type (contentDefinitionTypeID 0) collision as \"content\", not \"type 0\" (PROD-2315 wording)", async () => {
     const saveModel = jest.fn();
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
