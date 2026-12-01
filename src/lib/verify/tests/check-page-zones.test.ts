@@ -233,6 +233,16 @@ describe("checkPages — page fields", () => {
     }
   );
 
+  it("PROD-3499: still compares title when a normal source page became a link on the target", () => {
+    const { findings } = run({
+      sourceZones: {},
+      targetZones: {},
+      sourcePage: { title: "About Us" },
+      targetPage: { pageType: "link", title: null },
+    });
+    expect(findings.map((f) => f.path)).toEqual(expect.arrayContaining(["title", "pageType"]));
+  });
+
   it("PROD-3499: still compares menuText and redirectUrl on a link page", () => {
     const { findings } = run({
       sourceZones: {},

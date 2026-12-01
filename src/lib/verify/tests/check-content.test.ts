@@ -80,6 +80,32 @@ describe("checkContent", () => {
     expect(byCategory(collector, "fieldMismatch").map((f) => f.path)).toEqual(["body"]);
   });
 
+  it("PROD-3499: still reports a value the source model defines when the target model lost the field", () => {
+    // Source model has Body; the target model doesn't (its push was skipped). Body never reached the target.
+    const targetModelWithoutBody = {
+      ...POST_MODEL_TARGET,
+      fields: POST_MODEL_TARGET.fields.filter((f: any) => f.name !== "Body"),
+    };
+    const ctx = context({
+      source: { models: [POST_MODEL_SOURCE], containers: SOURCE_CONTAINERS, content: [item(1, { title: "A", body: "<p>x</p>" })] },
+      target: { models: [targetModelWithoutBody], containers: TARGET_CONTAINERS, content: [item(101, { title: "A" })] },
+      mappings: { ...MAPPINGS, locales: { [LOCALE]: { item: itemMappings([[1, 101]]) } } },
+    });
+    const collector = new FindingCollector();
+    const { content } = checkLocaleIntegrity(ctx, collector);
+    checkContent(ctx, content, collector);
+    expect(byCategory(collector, "fieldMismatch").map((f) => f.path)).toEqual(["body"]);
+  });
+
+  it("PROD-3499: still compares a key outside the model that both items carry", () => {
+    const collector = run(
+      [item(1, { title: "A", category_textfield: "News" })],
+      [item(101, { title: "A", category_textfield: "Sports" })],
+      [[1, 101]]
+    );
+    expect(byCategory(collector, "fieldMismatch").map((f) => f.path)).toEqual(["category_textfield"]);
+  });
+
   it("translates linked content IDs before comparing", () => {
     const collector = run(
       [item(1, { title: "A" }), item(2, { title: "B", related: { contentid: 1, fulllist: false } })],

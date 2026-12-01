@@ -13,8 +13,8 @@
  * Per list container:
  *  - listOrderMismatch         the items' order (itemOrder) differs, with both sequences
  *
- * Ignored: contentID, versionID, modified, the item's own state (beyond the warning above), and
- * fields the target model doesn't define (PROD-3499).
+ * Ignored: contentID, versionID, modified, the item's own state (beyond the warning above), and a
+ * source value for a field the source model no longer defines when the target item lacks it (PROD-3499).
  */
 import { Finding, FindingCollector } from "./verify-report";
 import { ComparablePair, contentSourceDefect } from "./check-mapping-integrity";
@@ -48,11 +48,16 @@ function modelFieldNames(model: any): Set<string> | null {
   return names;
 }
 
-function onlyFields(fields: Record<string, any>, names: Set<string> | null): Record<string, any> {
-  if (!names) return fields;
+/** Drop source values for fields the source model doesn't define and the target item doesn't have. */
+function withoutStaleSourceFields(
+  expected: Record<string, any>,
+  actual: Record<string, any>,
+  sourceModelFields: Set<string> | null
+): Record<string, any> {
+  if (!sourceModelFields) return expected;
   const out: Record<string, any> = {};
-  Object.keys(fields).forEach((key) => {
-    if (names.has(key)) out[key] = fields[key];
+  Object.keys(expected).forEach((key) => {
+    if (sourceModelFields.has(key) || key in actual) out[key] = expected[key];
   });
   return out;
 }
@@ -99,12 +104,15 @@ export function checkContent(ctx: VerifyContext, pairs: ComparablePair[], collec
 
     const sourceModel = ctx.source.modelsByRef.get(sourceModelName);
     const targetModel = ctx.target.modelsByRef.get(targetModelName);
-    // PROD-3499: compare only the fields the target model defines. A source item can still carry a
-    // value for a field its model no longer has (removed after it was saved); the target can't
-    // store it, so its absence there isn't a sync failure.
-    const definedFields = modelFieldNames(targetModel);
-    const expectedFields = onlyFields(canonicalFields(source?.fields, sourceModel, sourceCtx), definedFields);
-    const actualFields = onlyFields(canonicalFields(target?.fields, targetModel, targetCtx), definedFields);
+    // PROD-3499: a source item can keep a value for a field removed from its model after it was
+    // saved. The sync can't store it on the target, so its absence there isn't a failure. Only that
+    // case is ignored: a field the source model defines, or one the target item also has, is compared.
+    const expectedFields = withoutStaleSourceFields(
+      canonicalFields(source?.fields, sourceModel, sourceCtx),
+      canonicalFields(target?.fields, targetModel, targetCtx),
+      modelFieldNames(sourceModel)
+    );
+    const actualFields = canonicalFields(target?.fields, targetModel, targetCtx);
     diffCanonical(expectedFields, actualFields).forEach((diff) => {
       findings.push({
         ...base,

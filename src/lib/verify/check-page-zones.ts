@@ -126,7 +126,8 @@ function checkPageFields(ctx: VerifyContext, pair: ComparablePair, collector: Fi
 
   // PROD-3499: folder and link pages have no Title field in the Manager. A source page copied from
   // another can still store a hidden title ("Copy of "), and verify used to compare it.
-  const untitled = isUntitledPageType(source?.pageType) || isUntitledPageType(target?.pageType);
+  // Decided by the source page: a page that became a folder or link on the target keeps its check.
+  const untitled = isUntitledPageType(source?.pageType);
 
   COMPARED_PAGE_FIELDS.forEach((field) => {
     if (field === "title" && untitled) return;
