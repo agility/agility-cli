@@ -33,6 +33,17 @@ describe("failedAssets (PROD-3449)", () => {
     expect(failedAssets.findReferences({ img: { url: "https://cdn.example.com/src/logo.svg" } })).toHaveLength(1);
   });
 
+  it("PROD-3497: finds rich text using the asset protocol-relative, through another host, or encoded", () => {
+    failedAssets.record({ ...asset, fileName: "my banner.png", edgeUrl: "https://cdn.example.com/src/promotions/my banner.png" }, "503");
+    const refs = failedAssets.findReferences({
+      a: `<img src="//cdn.example.com/src/promotions/my%20banner.png">`,
+      b: `<img src="https://custom-cdn.example.org/src/promotions/my%20banner.png">`,
+      c: `see https://cdn.example.com/src/promotions/my%20banner.png&nbsp;here`,
+      d: `<img src="https://cdn.example.com/other-container/promotions/my%20banner.png">`,
+    });
+    expect(refs.map((r) => r.path)).toEqual(["a", "b", "c"]);
+  });
+
   it("forgets failures on reset", () => {
     failedAssets.record(asset, "503");
     failedAssets.reset();

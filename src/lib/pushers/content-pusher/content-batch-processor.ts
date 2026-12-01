@@ -420,30 +420,37 @@ export class ContentBatchProcessor {
     };
 
     for (let contentItem of contentBatch) {
-      if (contentItem.properties.definitionName.toLowerCase() === "richtextarea" && contentItem.fields.textblob) {
+      if (contentItem.properties.definitionName.toLowerCase() === "richtextarea" && typeof contentItem.fields?.textblob === "string") {
         // A RichTextArea item skips the model/field-definition work below (it has no custom fields),
         // but not the asset handling: PROD-3497, its textblob's <img src> kept pointing at the
         // source container, and PROD-3449, an image that failed to upload must hold it back.
-        try {
-          assertNoFailedAssets(contentItem);
-        } catch (error: any) {
-          failPrepare(contentItem, error);
-          continue;
-        }
-
         //see if it's already mapped
         const existingMapping = this.config.referenceMapper.getContentItemMappingByContentID(
           contentItem.contentID,
           "source"
         );
 
-        const { ContentFieldMapper } = await import("../../content/content-field-mapper");
-        const mappingResult = new ContentFieldMapper().mapContentFields(contentItem.fields, {
-          referenceMapper: this.config.referenceMapper,
-          assetMapper,
-          apiClient: this.config.apiClient,
-          targetGuid: this.config.targetGuid,
-        });
+        let mappingResult: { mappedFields: any; validationWarnings: number };
+        try {
+          assertNoFailedAssets(contentItem);
+          const { ContentFieldMapper } = await import("../../content/content-field-mapper");
+          mappingResult = new ContentFieldMapper().mapContentFields(contentItem.fields, {
+            referenceMapper: this.config.referenceMapper,
+            assetMapper,
+            apiClient: this.config.apiClient,
+            targetGuid: this.config.targetGuid,
+          });
+        } catch (error: any) {
+          failPrepare(contentItem, error);
+          continue;
+        }
+        if (mappingResult.validationWarnings > 0) {
+          console.warn(
+            ansiColors.yellow(
+              `⚠️  ${contentItem.properties.referenceName}: ${mappingResult.validationWarnings} source asset URL(s) in the text have no uploaded asset and still point at the source`
+            )
+          );
+        }
 
         const payload = {
           ...contentItem, // Start with original content item

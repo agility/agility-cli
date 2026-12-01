@@ -1195,4 +1195,32 @@ describe("ContentBatchProcessor.prepareContentPayloads — RichTextArea assets (
     expect(result.failedItems).toHaveLength(1);
     expect(result.failedItems[0].error).toContain("textblob → late.png (mediaID 7");
   });
+  it("holds back a RichTextArea that uses the failed image protocol-relative", async () => {
+    seedAsset("rtp-src", "rtp-tgt");
+    failedAssets.record(
+      { mediaID: 8, fileName: "late.png", edgeUrl: `${SRC}/help/late.png`, originUrl: undefined },
+      "The service is unavailable."
+    );
+    const result = await (processorFor("rtp-src", "rtp-tgt") as any).prepareContentPayloads(
+      [richText(`<img src="${SRC.replace("https:", "")}/help/late.png">`)],
+      "rtp-src",
+      "rtp-tgt",
+      makeLogger()
+    );
+    expect(result.prepared).toHaveLength(0);
+    expect(result.failedItems).toHaveLength(1);
+  });
+
+  it("sends a RichTextArea with an empty textblob through the RichTextArea path", async () => {
+    seedAsset("rte-src", "rte-tgt");
+    const result = await (processorFor("rte-src", "rte-tgt") as any).prepareContentPayloads(
+      [richText("")],
+      "rte-src",
+      "rte-tgt",
+      makeLogger()
+    );
+    expect(result.failedItems).toHaveLength(0);
+    expect(result.prepared).toHaveLength(1);
+    expect(result.prepared[0].payload.fields.textblob).toBe("");
+  });
 });

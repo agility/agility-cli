@@ -28,9 +28,13 @@ export interface FailedAssetReference {
 
 class FailedAssets {
   private byUrl = new Map<string, FailedAsset>();
+  // PROD-3497: the same file is reached through other hosts and protocol-relative URLs in rich text,
+  // so a failed asset is also known by its path (container + folders + file name).
+  private byPath = new Map<string, FailedAsset>();
 
   reset(): void {
     this.byUrl.clear();
+    this.byPath.clear();
   }
 
   get size(): number {
@@ -43,6 +47,8 @@ class FailedAssets {
     for (const url of [media.edgeUrl, media.originUrl]) {
       const key = normalize(url);
       if (key) this.byUrl.set(key, entry);
+      const path = pathKey(url);
+      if (path) this.byPath.set(path, entry);
     }
   }
 
@@ -63,16 +69,23 @@ class FailedAssets {
 
     const visit = (value: any, path: string) => {
       if (typeof value === "string") {
+        const add = (asset: FailedAsset) => {
+          const key = `${path}\u0000${asset.mediaID}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            refs.push({ path, asset });
+          }
+        };
         const lower = value.toLowerCase();
         this.byUrl.forEach((asset, url) => {
-          if (containsUrl(lower, url)) {
-            const key = `${path}\u0000${asset.mediaID}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              refs.push({ path, asset });
-            }
-          }
+          if (containsUrl(lower, url)) add(asset);
         });
+        if (this.byPath.size > 0 && value.includes("//")) {
+          for (const match of value.match(URL_IN_TEXT) || []) {
+            const asset = this.byPath.get(pathKey(match) || "");
+            if (asset) add(asset);
+          }
+        }
         return;
       }
       if (Array.isArray(value)) {
@@ -96,6 +109,27 @@ function containsUrl(text: string, url: string): boolean {
     if (next === "" || /[?#"'()<>\s]/.test(next)) return true;
   }
   return false;
+}
+
+// Any URL in text, with or without a scheme, up to a character that ends it in HTML or prose.
+const URL_IN_TEXT = /(?:https?:)?\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?\/[^\s"'<>\\[\]{}|^`]*/gi;
+
+/** Lower-cased, decoded path of a URL (no host, query, fragment, trailing punctuation or entity). */
+function pathKey(url: string | undefined | null): string | null {
+  if (!url || typeof url !== "string") return null;
+  try {
+    const trimmed = url.trim().replace(/&(?:[a-z]+|#\d+|#x[0-9a-f]+);.*$/i, "").replace(/[.,;:!]+$/, "");
+    const parsed = new URL(trimmed.startsWith("//") ? `https:${trimmed}` : trimmed);
+    let path = parsed.pathname;
+    try {
+      path = decodeURI(path);
+    } catch {
+      // keep the encoded form
+    }
+    return path && path !== "/" ? path.toLowerCase() : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalize(url: string | undefined | null): string | null {
