@@ -61,6 +61,25 @@ describe("checkContent", () => {
     expect(collector.talliesFor(LOCALE).content.mismatched).toBe(1);
   });
 
+  it("PROD-3499: ignores a field the target model doesn't define (left on the source item after it was removed)", () => {
+    const collector = run(
+      [item(1, { title: "A", backgroundimage: { url: "https://cdn.example.com/src/bg.png" } })],
+      [item(101, { title: "A" })],
+      [[1, 101]]
+    );
+    expect(collector.findings).toEqual([]);
+    expect(collector.talliesFor(LOCALE).content).toMatchObject({ checked: 1, matched: 1 });
+  });
+
+  it("PROD-3499: still reports a differing field the model defines", () => {
+    const collector = run(
+      [item(1, { title: "A", body: "<p>x</p>", backgroundimage: "x" })],
+      [item(101, { title: "A", body: "<p>y</p>" })],
+      [[1, 101]]
+    );
+    expect(byCategory(collector, "fieldMismatch").map((f) => f.path)).toEqual(["body"]);
+  });
+
   it("translates linked content IDs before comparing", () => {
     const collector = run(
       [item(1, { title: "A" }), item(2, { title: "B", related: { contentid: 1, fulllist: false } })],

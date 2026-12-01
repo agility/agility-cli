@@ -220,6 +220,29 @@ describe("checkPages — page fields", () => {
     ]);
   });
 
+  it.each(["folder", "link"])(
+    "PROD-3499: doesn't compare title on a %s page (it has no Title field)",
+    (pageType) => {
+      const { findings } = run({
+        sourceZones: {},
+        targetZones: {},
+        sourcePage: { pageType, title: "Copy of ", templateName: null, redirectUrl: "/promotions" },
+        targetPage: { pageType, title: null, templateName: null, redirectUrl: "/promotions" },
+      });
+      expect(findings).toEqual([]);
+    }
+  );
+
+  it("PROD-3499: still compares menuText and redirectUrl on a link page", () => {
+    const { findings } = run({
+      sourceZones: {},
+      targetZones: {},
+      sourcePage: { pageType: "link", title: "Copy of ", templateName: null, redirectUrl: "/promotions" },
+      targetPage: { pageType: "link", title: null, templateName: null, redirectUrl: "/other", menuText: "Other" },
+    });
+    expect(findings.map((f) => f.path).sort()).toEqual(["menuText", "redirectUrl"]);
+  });
+
   it("compares template names through the template mapping, case-insensitively", () => {
     const { findings } = run({
       sourceZones: {},

@@ -17,7 +17,7 @@
  * A module whose content item is absent from the source pull cannot be migrated: it is listed as
  * a sourceDefect and left out of the expectation.
  *
- * Page fields compared: title, menuText, name, pageType, template (through the template mapping),
+ * Page fields compared: title (not on folder or link pages, PROD-3499), menuText, name, pageType, template (through the template mapping),
  * redirectUrl, visible, seo, scripts, securePage. A different workflow state is a warning
  * (publishStateDifference), as for content.
  */
@@ -90,6 +90,11 @@ export function resolveTargetZone(
   return candidates.has(zone) ? zone : undefined;
 }
 
+function isUntitledPageType(pageType: any): boolean {
+  const type = lower(pageType);
+  return type === "folder" || type === "link";
+}
+
 export function checkPages(ctx: VerifyContext, pairs: ComparablePair[], collector: FindingCollector): void {
   pairs.forEach((pair) => {
     checkPageFields(ctx, pair, collector);
@@ -119,7 +124,12 @@ function checkPageFields(ctx: VerifyContext, pair: ComparablePair, collector: Fi
     });
   };
 
+  // PROD-3499: folder and link pages have no Title field in the Manager. A source page copied from
+  // another can still store a hidden title ("Copy of "), and verify used to compare it.
+  const untitled = isUntitledPageType(source?.pageType) || isUntitledPageType(target?.pageType);
+
   COMPARED_PAGE_FIELDS.forEach((field) => {
+    if (field === "title" && untitled) return;
     const expected = canonicalValue(source?.[field], sourceCtx);
     const actual = canonicalValue(target?.[field], targetCtx);
     if (!canonicalEquals(expected, actual)) report(field, expected, actual);
