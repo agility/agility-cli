@@ -13,12 +13,14 @@
  * Per list container:
  *  - listOrderMismatch         the items' order (itemOrder) differs, with both sequences
  *
- * Ignored: contentID, versionID, modified, and the item's own state (beyond the warning above).
+ * Ignored: contentID, versionID, modified, the item's own state (beyond the warning above), and a
+ * source value for a field the source model no longer defines when the target item lacks it (PROD-3499).
  */
 import { Finding, FindingCollector } from "./verify-report";
 import { ComparablePair, contentSourceDefect } from "./check-mapping-integrity";
 import { sourceCanonicalContext, targetCanonicalContext, VerifyContext } from "./verify-context";
 import { canonicalFields, diffCanonical } from "./canonicalize";
+import { getLinkedContentCompanionFields } from "../content/linked-content-companion-fields";
 
 function lower(value: any): string {
   return typeof value === "string" ? value.toLowerCase() : "";
@@ -30,6 +32,34 @@ function walkStrings(value: any, path: string, visit: (text: string, path: strin
   else if (Array.isArray(value)) value.forEach((v, i) => walkStrings(v, `${path}[${i}]`, visit));
   else if (value && typeof value === "object")
     Object.keys(value).forEach((k) => walkStrings(value[k], `${path}.${k}`, visit));
+}
+
+/**
+ * Lower-cased names of the fields a model defines, plus linked-content companion fields. Null when
+ * the model or its field list is unknown, so nothing is filtered out.
+ */
+function modelFieldNames(model: any): Set<string> | null {
+  if (!model || !Array.isArray(model.fields) || model.fields.length === 0) return null;
+  const names = new Set<string>();
+  model.fields.forEach((f: any) => {
+    if (f?.name) names.add(String(f.name).toLowerCase());
+  });
+  getLinkedContentCompanionFields(model).forEach(([, companion]) => names.add(companion.toLowerCase()));
+  return names;
+}
+
+/** Drop source values for fields the source model doesn't define and the target item doesn't have. */
+function withoutStaleSourceFields(
+  expected: Record<string, any>,
+  actual: Record<string, any>,
+  sourceModelFields: Set<string> | null
+): Record<string, any> {
+  if (!sourceModelFields) return expected;
+  const out: Record<string, any> = {};
+  Object.keys(expected).forEach((key) => {
+    if (sourceModelFields.has(key) || key in actual) out[key] = expected[key];
+  });
+  return out;
 }
 
 export function checkContent(ctx: VerifyContext, pairs: ComparablePair[], collector: FindingCollector): void {
@@ -74,7 +104,14 @@ export function checkContent(ctx: VerifyContext, pairs: ComparablePair[], collec
 
     const sourceModel = ctx.source.modelsByRef.get(sourceModelName);
     const targetModel = ctx.target.modelsByRef.get(targetModelName);
-    const expectedFields = canonicalFields(source?.fields, sourceModel, sourceCtx);
+    // PROD-3499: a source item can keep a value for a field removed from its model after it was
+    // saved. The sync can't store it on the target, so its absence there isn't a failure. Only that
+    // case is ignored: a field the source model defines, or one the target item also has, is compared.
+    const expectedFields = withoutStaleSourceFields(
+      canonicalFields(source?.fields, sourceModel, sourceCtx),
+      canonicalFields(target?.fields, targetModel, targetCtx),
+      modelFieldNames(sourceModel)
+    );
     const actualFields = canonicalFields(target?.fields, targetModel, targetCtx);
     diffCanonical(expectedFields, actualFields).forEach((diff) => {
       findings.push({
