@@ -34,6 +34,24 @@ export const model: Endpoint[] = [
         ? c.modelMethods.getPageModules(!!a.includeDefaults, a.guid)
         : c.modelMethods.getContentModules(!!a.includeDefaults, a.guid, false),
   },
+  {
+    resource: "model",
+    action: "availability",
+    describe: "Get a component model's availability rules (who can add it, where it can go)",
+    effect: "read",
+    sdk: ["modelMethods.getModelAvailability"],
+    args: [pos("id", "number", "Component model ID")],
+    call: (c, a) => c.modelMethods.getModelAvailability(a.id, a.guid),
+  },
+  {
+    resource: "model",
+    action: "availability-list",
+    describe: "List the availability rules of every model that has any",
+    effect: "read",
+    sdk: ["modelMethods.getAllModelAvailability"],
+    args: [],
+    call: (c, a) => c.modelMethods.getAllModelAvailability(a.guid),
+  },
 ];
 
 export const container: Endpoint[] = [
