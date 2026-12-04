@@ -1017,3 +1017,210 @@ describe("ContentBatchProcessor.prepareContentPayloads — unresolved child casc
     expect(other.failedItems[0].error).not.toContain("child 'es-only'");
   });
 });
+
+// ─── PROD-3449: an item using an asset whose upload failed is not pushed ──────
+
+describe("ContentBatchProcessor.prepareContentPayloads — failed asset upload (PROD-3449)", () => {
+  const { failedAssets } = require("lib/assets/failed-assets");
+  const failedUrl = "https://cdn.example.com/src-container/promotions/banner-01.png";
+
+  function seed(sourceGuid: string, targetGuid: string): void {
+    writeEntityFile(tmpDir, sourceGuid, "models", 1, { id: 1, referenceName: "TestModel", fields: [] });
+    writeMappingFile(tmpDir, sourceGuid, targetGuid, "models", [
+      {
+        sourceGuid,
+        targetGuid,
+        sourceID: 1,
+        targetID: 1,
+        sourceReferenceName: "TestModel",
+        targetReferenceName: "TestModel",
+      },
+    ]);
+    writeMappingFile(tmpDir, sourceGuid, targetGuid, "containers", [
+      {
+        sourceGuid,
+        targetGuid,
+        sourceContentViewID: 10,
+        targetContentViewID: 999,
+        sourceReferenceName: "ref-1",
+        targetReferenceName: "ref-1",
+      },
+    ]);
+    writeEntityFile(tmpDir, targetGuid, "containers", 999, { contentViewID: 999, referenceName: "ref-1" });
+  }
+
+  function itemWithImage(url: string): any {
+    const item = makeContentItem(1479);
+    item.properties.referenceName = "ref-1";
+    item.properties.definitionName = "TestModel";
+    item.fields = { title: "Promo", bannerImage: { url, label: "Promo" } };
+    return item;
+  }
+
+  beforeEach(() => failedAssets.reset());
+  afterAll(() => failedAssets.reset());
+
+  it("fails an item whose image failed to upload in this run, naming the asset", async () => {
+    seed("fa-src", "fa-tgt");
+    failedAssets.record(
+      { mediaID: 77, fileName: "banner-01.png", edgeUrl: failedUrl, originUrl: undefined },
+      "The service is unavailable."
+    );
+    const processor = new ContentBatchProcessor(
+      makeConfig({
+        sourceGuid: "fa-src",
+        targetGuid: "fa-tgt",
+        referenceMapper: new ContentItemMapper("fa-src", "fa-tgt", "en-us"),
+      })
+    );
+
+    const result = await (processor as any).prepareContentPayloads(
+      [itemWithImage(failedUrl)],
+      "fa-src",
+      "fa-tgt",
+      makeLogger()
+    );
+
+    expect(result.prepared).toHaveLength(0);
+    expect(result.failedItems).toHaveLength(1);
+    expect(result.failedItems[0].error).toContain("failed to upload in this run");
+    expect(result.failedItems[0].error).toContain(
+      "bannerImage.url → banner-01.png (mediaID 77: The service is unavailable.)"
+    );
+  });
+
+  it("still prepares the item when its image didn't fail", async () => {
+    seed("ok-src", "ok-tgt");
+    failedAssets.record(
+      {
+        mediaID: 78,
+        fileName: "other.png",
+        edgeUrl: "https://cdn.example.com/src-container/other.png",
+        originUrl: undefined,
+      },
+      "The service is unavailable."
+    );
+    const processor = new ContentBatchProcessor(
+      makeConfig({
+        sourceGuid: "ok-src",
+        targetGuid: "ok-tgt",
+        referenceMapper: new ContentItemMapper("ok-src", "ok-tgt", "en-us"),
+      })
+    );
+
+    const result = await (processor as any).prepareContentPayloads(
+      [itemWithImage(failedUrl)],
+      "ok-src",
+      "ok-tgt",
+      makeLogger()
+    );
+
+    expect(result.failedItems).toHaveLength(0);
+    expect(result.prepared).toHaveLength(1);
+  });
+});
+
+// ─── PROD-3497: RichTextArea items get asset URL mapping and the failed-asset check ──
+
+describe("ContentBatchProcessor.prepareContentPayloads — RichTextArea assets (PROD-3497)", () => {
+  const { failedAssets } = require("lib/assets/failed-assets");
+  const SRC = "https://cdn.example.com/src-container";
+  const TGT = "https://cdn.example.com/tgt-container";
+
+  function richText(html: string): any {
+    const item = makeContentItem(1542);
+    item.properties.referenceName = "page_richtextarea";
+    item.properties.definitionName = "RichTextArea";
+    item.fields = { textblob: html };
+    return item;
+  }
+
+  function seedAsset(sourceGuid: string, targetGuid: string): void {
+    writeMappingFile(tmpDir, sourceGuid, targetGuid, "assets", [
+      {
+        sourceGuid,
+        targetGuid,
+        sourceMediaID: 5,
+        targetMediaID: 6,
+        sourceUrl: `${SRC}/help/banner.png`,
+        targetUrl: `${TGT}/help/banner.png`,
+        sourceContainerEdgeUrl: SRC,
+        targetContainerEdgeUrl: TGT,
+        sourceDateModified: "2026-01-01T00:00:00Z",
+        targetDateModified: "2026-01-01T00:00:00Z",
+      },
+    ]);
+  }
+
+  function processorFor(sourceGuid: string, targetGuid: string): ContentBatchProcessor {
+    return new ContentBatchProcessor(
+      makeConfig({ sourceGuid, targetGuid, referenceMapper: new ContentItemMapper(sourceGuid, targetGuid, "en-us") })
+    );
+  }
+
+  beforeEach(() => failedAssets.reset());
+  afterAll(() => failedAssets.reset());
+
+  it("rewrites a mapped image in the textblob to the target asset", async () => {
+    seedAsset("rta-src", "rta-tgt");
+    const result = await (processorFor("rta-src", "rta-tgt") as any).prepareContentPayloads(
+      [richText(`<p style="text-align: center;"><img src="${SRC}/help/banner.png" width="432"></p>`)],
+      "rta-src",
+      "rta-tgt",
+      makeLogger()
+    );
+
+    expect(result.failedItems).toHaveLength(0);
+    expect(result.prepared).toHaveLength(1);
+    expect(result.prepared[0].payload.fields.textblob).toBe(
+      `<p style="text-align: center;"><img src="${TGT}/help/banner.png" width="432"></p>`
+    );
+    expect(result.prepared[0].payload.contentID).toBe(-1);
+  });
+
+  it("fails a RichTextArea whose image failed to upload in this run", async () => {
+    seedAsset("rtf-src", "rtf-tgt");
+    failedAssets.record(
+      { mediaID: 7, fileName: "late.png", edgeUrl: `${SRC}/help/late.png`, originUrl: undefined },
+      "The service is unavailable."
+    );
+    const result = await (processorFor("rtf-src", "rtf-tgt") as any).prepareContentPayloads(
+      [richText(`<img src="${SRC}/help/late.png">`)],
+      "rtf-src",
+      "rtf-tgt",
+      makeLogger()
+    );
+
+    expect(result.prepared).toHaveLength(0);
+    expect(result.failedItems).toHaveLength(1);
+    expect(result.failedItems[0].error).toContain("textblob → late.png (mediaID 7");
+  });
+  it("holds back a RichTextArea that uses the failed image protocol-relative", async () => {
+    seedAsset("rtp-src", "rtp-tgt");
+    failedAssets.record(
+      { mediaID: 8, fileName: "late.png", edgeUrl: `${SRC}/help/late.png`, originUrl: undefined },
+      "The service is unavailable."
+    );
+    const result = await (processorFor("rtp-src", "rtp-tgt") as any).prepareContentPayloads(
+      [richText(`<img src="${SRC.replace("https:", "")}/help/late.png">`)],
+      "rtp-src",
+      "rtp-tgt",
+      makeLogger()
+    );
+    expect(result.prepared).toHaveLength(0);
+    expect(result.failedItems).toHaveLength(1);
+  });
+
+  it("sends a RichTextArea with an empty textblob through the RichTextArea path", async () => {
+    seedAsset("rte-src", "rte-tgt");
+    const result = await (processorFor("rte-src", "rte-tgt") as any).prepareContentPayloads(
+      [richText("")],
+      "rte-src",
+      "rte-tgt",
+      makeLogger()
+    );
+    expect(result.failedItems).toHaveLength(0);
+    expect(result.prepared).toHaveLength(1);
+    expect(result.prepared[0].payload.fields.textblob).toBe("");
+  });
+});

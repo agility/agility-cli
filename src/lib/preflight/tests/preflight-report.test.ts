@@ -479,3 +479,26 @@ describe("delete action (--syncDeletes)", () => {
     expect(table).toContain("- [en-us] posts #12 — deleted in the source");
   });
 });
+
+// ─── PROD-3449 #6: conflict footer under --overwrite ─────────────────────────
+
+describe("renderTable conflict footer (PROD-3449 #6)", () => {
+  function recordConflict() {
+    setState({ preflight: true });
+    preflightReport.record({ phase: "Pages", action: "conflict", name: "second-chance", detail: "path taken" });
+  }
+
+  it("tells the user a real sync needs --overwrite when it wasn't passed", () => {
+    recordConflict();
+    expect(preflightReport.renderTable()).toContain("a real sync would require --overwrite");
+  });
+
+  it("doesn't suggest --overwrite when it was already passed", () => {
+    recordConflict();
+    setState({ preflight: true, overwrite: true });
+    const output = preflightReport.renderTable();
+    expect(output).not.toContain("would require --overwrite");
+    expect(output).toContain("--overwrite doesn't resolve");
+  });
+});
+

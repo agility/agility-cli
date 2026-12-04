@@ -173,6 +173,19 @@ export class ModelMapper {
     this.saveMapping();
   }
 
+  /**
+   * PROD-3449 #4: drop the records for these source model IDs (models deleted on the source).
+   * Returns the removed records. Saves the file unless `persist` is false (preflight).
+   */
+  removeMappingsBySourceIDs(sourceIDs: number[], persist = true): ModelMapping[] {
+    const ids = new Set(sourceIDs);
+    const removed = this.mappings.filter((m) => ids.has(m.sourceID));
+    if (removed.length === 0) return removed;
+    this.mappings = this.mappings.filter((m) => !ids.has(m.sourceID));
+    if (persist) this.saveMapping();
+    return removed;
+  }
+
   loadMapping() {
     const mapping = this.fileOps.getMappingFile(this.directory, this.sourceGuid, this.targetGuid);
     return mapping;

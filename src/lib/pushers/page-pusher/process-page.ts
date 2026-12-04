@@ -7,6 +7,7 @@ import { SectionMapper } from "lib/mappers/section-mapper";
 import { translateZoneNames } from "./translate-zone-names";
 import { findPageInOtherLocale, OtherLocaleMapping } from "./find-page-in-other-locale";
 import { refreshOtherLocaleVersions } from "./refresh-other-locale-versions";
+import { describePageSaveError } from "./component-availability-error";
 import { Logs } from "core/logs";
 import {
   state,
@@ -685,14 +686,17 @@ export async function processPage({
       return { status: "failure", error: errorMsg };
     }
   } catch (error: any) {
+    // PROD-2914: a page the API rejected because of a component availability rule reports the
+    // rule's reason, not the SDK's wrapped HTTP error.
+    const errorMsg = describePageSaveError(error);
     logger.page.error(
       page,
-      `✗ Page "${page.name}" failed in locale:${locale} - ${error.message}`,
+      `✗ Page "${page.name}" failed in locale:${locale} - ${errorMsg}`,
       locale,
       channel,
       targetGuid
     );
-    return { status: "failure", error: error.message };
+    return { status: "failure", error: errorMsg };
   }
 }
 
@@ -762,6 +766,19 @@ async function adoptTargetPage({
   // pages to one target page.
   const mappedTo = pageMapper.getPageMappingByPageID(candidate.pageID, "target");
   if (mappedTo) {
+    // PROD-3449 #3: the source page it's mapped to now has another name. If this sync renames the
+    // target page to match, the path is free on the next run; it may not (a conflict, a target-side
+    // edit that is kept, a failed save), so the message names both outcomes rather than promising one.
+    const blocker = pageMapper.getMappedEntity(mappedTo, "source");
+    const targetName = candidate.path.split("/").filter(Boolean).pop() || "";
+    if (blocker?.name && targetName && blocker.name.toLowerCase() !== targetName.toLowerCase()) {
+      return refuse(
+        `can't be created yet: the target page at ${candidate.path} (page ${candidate.pageID}) is mapped to ` +
+          `source page ${mappedTo.sourcePageID}, which is now "${blocker.name}". If this sync renames the target page ` +
+          `to match, run the sync again to create it; if it doesn't, rename one of them or correct the page mappings. ` +
+          `${targetUrl}`
+      );
+    }
     return refuse(
       `can't be created: the target already has a page at ${candidate.path} ` +
         `(page ${candidate.pageID}), and it is mapped to source page ${mappedTo.sourcePageID}. ` +

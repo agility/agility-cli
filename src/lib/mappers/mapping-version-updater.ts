@@ -14,6 +14,7 @@ import { ContentItemMapper } from "./content-item-mapper";
 import { PageMapper } from "./page-mapper";
 import ansiColors from "ansi-colors";
 import { MappingUpdateResult } from "../../types";
+import { describeRequestFailure } from "../shared/transient-retry";
 
 // Re-export type for convenience
 export { MappingUpdateResult };
@@ -74,7 +75,7 @@ export async function updateContentMappingsAfterPublish(
       try {
         targetItem = await apiClient.contentMethods.getContentItem(targetContentId, targetGuid, locale);
       } catch (error: any) {
-        errors.push(`Target content item ${targetContentId} not found on target instance: ${error.message}`);
+        errors.push(`Couldn't read target content item ${targetContentId}: ${describeRequestFailure(error)}`);
         continue;
       }
 
@@ -132,7 +133,7 @@ export async function updatePageMappingsAfterPublish(
       try {
         targetPage = await apiClient.pageMethods.getPage(targetPageId, targetGuid, locale);
       } catch (error: any) {
-        errors.push(`Target page ${targetPageId} not found on target instance: ${error.message}`);
+        errors.push(`Couldn't read target page ${targetPageId}: ${describeRequestFailure(error)}`);
         continue;
       }
 

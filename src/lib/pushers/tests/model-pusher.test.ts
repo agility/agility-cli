@@ -211,44 +211,64 @@ describe("pushModels — source-side rename orphans a mapping and halts the sync
 
 // ─── pushModels — duplicate reference-name mapping halts the sync (PROD-1492) ──────
 
-describe("pushModels — deleted-and-recreated model leaves a duplicate mapping and halts the sync (PROD-1492)", () => {
-  it('throws "Model validation failed" (and writes nothing) when a live model shares a reference name with a dead duplicate record', async () => {
+describe("pushModels — deleted-and-recreated model leaves a duplicate mapping (PROD-1492, PROD-3449 #4)", () => {
+  // Seed the mapping exactly as it looks after a deleted-and-recreated source model (the PROD-1492
+  // case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
+  async function seedDeletedAndRecreated() {
     const { ModelMapper } = await import("lib/mappers/model-mapper");
-
-    // Seed the mapping exactly as it looks after a deleted-and-recreated source model (the PROD-1492
-    // PromoBanner case): dead source 46 -> target 138  and  live source 48 -> target 139, same name.
     const seeder = new ModelMapper(state.sourceGuid, state.targetGuid);
     seeder.addMapping(
-      { id: 46, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
-      { id: 138, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+      { id: 46, referenceName: "Banner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 138, referenceName: "Banner", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
     );
     seeder.addMapping(
-      { id: 48, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any,
-      { id: 139, referenceName: "PromoBanner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any
+      { id: 48, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any,
+      { id: 139, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() } as any
     );
+    // The live model (48) still exists on the source; the dead record (46) is the stale duplicate.
+    const liveModel = makeModel({ id: 48, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    const targetModel = makeModel({ id: 139, referenceName: "Banner", lastModifiedDate: new Date(2025, 5, 1).toISOString() });
+    return { liveModel, targetModel };
+  }
 
-    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 999 }));
-    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+  async function mappedSourceIDs(): Promise<number[]> {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    return new ModelMapper(state.sourceGuid, state.targetGuid)
+      .loadMapping()
+      .map((m: any) => m.sourceID)
+      .sort((a: number, b: number) => a - b);
+  }
 
+  it("PROD-3449 #4: an unscoped run removes the dead record and continues", async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
     const { pushModels } = await import("../model-pusher");
 
-    // The live model (48) still exists on the source; the dead record (46) is the stale duplicate.
-    const liveModel = makeModel({
-      id: 48,
-      referenceName: "PromoBanner",
-      lastModifiedDate: new Date(2025, 5, 1).toISOString(),
-    });
-    const targetModel = makeModel({
-      id: 139,
-      referenceName: "PromoBanner",
-      lastModifiedDate: new Date(2025, 5, 1).toISOString(),
-    });
+    await expect(pushModels([liveModel], [targetModel])).resolves.toEqual(expect.objectContaining({ status: "success" }));
+    expect(await mappedSourceIDs()).toEqual([48]);
+  });
 
-    // The integrity gate must detect the duplicate reference name and stop the whole sync with a
-    // "Model validation failed" error — before any model is written.
+  it('a scoped run (--models) still throws "Model validation failed" and writes nothing', async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    setState({ models: "Banner" } as any);
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 999 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    // Out of scope looks the same as deleted, so the gate can't prune and must stop the sync.
     await expect(pushModels([liveModel], [targetModel])).rejects.toThrow(/Model validation failed/);
-
     expect(saveModel).not.toHaveBeenCalled();
+    expect(await mappedSourceIDs()).toEqual([46, 48]);
+  });
+
+  it("preflight reports the removal but leaves the mapping file alone", async () => {
+    const { liveModel, targetModel } = await seedDeletedAndRecreated();
+    setState({ preflight: true } as any);
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    await expect(pushModels([liveModel], [targetModel])).resolves.toEqual(expect.objectContaining({ status: "success" }));
+    expect(await mappedSourceIDs()).toEqual([46, 48]);
   });
 
   it("does NOT halt when both duplicate records are for a model deleted outright (neither source ID is live)", async () => {
@@ -590,6 +610,96 @@ describe("pushModels — cross-kind reference-name collision (PROD-2315)", () =>
     expect(result.failureDetails![0].name).toBe("LinkCard");
     expect(result.failureDetails![0].error).toMatch(/component model on the source/);
     expect(result.failureDetails![0].error).toMatch(/content model with that reference name already exists/);
+  });
+
+  it("PROD-3449 #3: says to run the sync again when the target model in the way is being renamed by this run", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    // Source content model 103 was renamed LinkCard -> LinkCardLegacy; target 500 still has the old
+    // name. The source now has a new component model called LinkCard.
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() });
+    const newComponent = makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 });
+    const target = makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 });
+
+    const result = await pushModels([renamed, newComponent], [target]);
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toBe(
+      'Model "LinkCard" can\'t be created yet: the target\'s content model with that reference name is mapped to ' +
+        'source model "LinkCardLegacy", which this run renamed. Run the sync again to create it.'
+    );
+  });
+
+  it("PROD-3449 #3: keeps the rename-or-remove advice when the blocking model's rename failed", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    const saveModel = jest.fn().mockRejectedValue(new Error("Unable to save the model."));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    const renamed = makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() });
+    const newComponent = makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 });
+    const target = makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 });
+
+    const result = await pushModels([renamed, newComponent], [target]);
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toMatch(/rename one of them \(or remove the target model\), then re-sync/);
+    expect(detail!.error).not.toMatch(/Run the sync again/);
+  });
+
+  it("PROD-3449 #3: keeps the old advice when the blocking model isn't renamed this run (unchanged source)", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    // Source date older than the mapping: the sync sees no source change and doesn't rename target 500.
+    const result = await pushModels(
+      [
+        makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2020, 0, 1).toISOString() }),
+        makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 }),
+      ],
+      [makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 })]
+    );
+
+    const detail = result.failureDetails!.find((f) => f.name === "LinkCard");
+    expect(detail!.error).toMatch(/rename one of them \(or remove the target model\), then re-sync/);
+  });
+
+  it("PROD-3449 #3: in preflight, says a real sync renames it", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 103, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any,
+      { id: 500, referenceName: "LinkCard", lastModifiedDate: new Date(2025, 0, 1).toISOString() } as any
+    );
+    setState({ preflight: true } as any);
+    const { preflightReport } = await import("lib/preflight/preflight-report");
+    preflightReport.reset();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient());
+    const { pushModels } = await import("../model-pusher");
+
+    await pushModels(
+      [
+        makeModel({ id: 103, referenceName: "LinkCardLegacy", contentDefinitionTypeID: 1, lastModifiedDate: new Date(2026, 0, 1).toISOString() }),
+        makeModel({ id: 292, referenceName: "LinkCard", contentDefinitionTypeID: 2 }),
+      ],
+      [makeModel({ id: 500, referenceName: "LinkCard", contentDefinitionTypeID: 1 })]
+    );
+
+    expect(preflightReport.renderTable()).toContain('"LinkCardLegacy", which a real sync renames. Run the sync again');
   });
 
   it("labels a List-type (contentDefinitionTypeID 0) collision as \"content\", not \"type 0\" (PROD-2315 wording)", async () => {
@@ -1053,5 +1163,122 @@ describe("pushModels — effective target model registry (PROD-2542)", () => {
 
     expect(saveModel).not.toHaveBeenCalled();
     expect(stateModule.getSavedTargetBySourceReferenceName("model", "Planned")).toBe(source);
+  });
+});
+
+// ─── PROD-2914: isVisible (a disabled component) belongs to the target ───────
+
+describe("pushModels — isVisible ownership (PROD-2914)", () => {
+  const JAN = new Date(2025, 0, 1).toISOString();
+  const JUN = new Date(2025, 5, 1).toISOString();
+  const fields = (label = "Title") => [{ name: "Title", label, type: "Text", itemOrder: 0, settings: {} }];
+
+  /** A client whose target has model/{id}/visibility (true) or not (false). */
+  function clientWithVisibility(saveModel: jest.Mock, supported: boolean) {
+    const client: any = makeApiClient(saveModel);
+    const probe = supported
+      ? Object.assign(new Error("not found"), { statusCode: 404, responseData: "The model with ID 0 could not be located." })
+      : Object.assign(new Error("not found"), { statusCode: 404, responseData: "" });
+    client.modelMethods.saveModelVisibility = jest.fn().mockRejectedValue(probe);
+    return client;
+  }
+
+  beforeEach(() => require("../pending-model-disables").resetVisibilitySupport());
+
+  it("creates a disabled source model enabled, and defers disabling it until after the pages", async () => {
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 777 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(clientWithVisibility(saveModel, true));
+    const { pushModels } = await import("../model-pusher");
+
+    const source = makeModel({ id: 42, referenceName: "hidden-component", isVisible: false });
+    await pushModels([source], []);
+
+    // Neither the stub nor the field update carries it (left out, the API defaults a new model to
+    // enabled), so this run's page saves can place it. The availability phase disables it later.
+    expect("isVisible" in saveModel.mock.calls[0][0]).toBe(false);
+    expect("isVisible" in saveModel.mock.calls[1][0]).toBe(false);
+    expect(stateModule.getDeferredModelDisables()).toEqual([42]);
+  });
+
+  it("creates it disabled, as before, on a target that can't change a model's visibility later", async () => {
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 778 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(clientWithVisibility(saveModel, false));
+    const { pushModels } = await import("../model-pusher");
+
+    await pushModels([makeModel({ id: 45, referenceName: "hidden-on-old-api", isVisible: false })], []);
+
+    expect(saveModel.mock.calls[0][0].isVisible).toBe(false);
+    expect(stateModule.getDeferredModelDisables()).toEqual([]);
+  });
+
+  it("defers nothing for a created model that's enabled on the source", async () => {
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 779 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    await pushModels([makeModel({ id: 43, referenceName: "shown-component", isVisible: true })], []);
+
+    expect(stateModule.getDeferredModelDisables()).toEqual([]);
+  });
+
+  it("in preflight, records the deferred disable of a model it would create, and writes nothing", async () => {
+    const saveModel = jest.fn();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    setState({ preflight: true });
+    const { pushModels } = await import("../model-pusher");
+
+    await pushModels([makeModel({ id: 44, referenceName: "planned-hidden", isVisible: false })], []);
+
+    expect(saveModel).not.toHaveBeenCalled();
+    expect(stateModule.getDeferredModelDisables()).toEqual([44]);
+  });
+
+  it("never sends isVisible when it updates an existing model, so the target keeps its own", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 1, referenceName: "Hero", lastModifiedDate: JAN } as any,
+      { id: 10, referenceName: "Hero", lastModifiedDate: JAN } as any
+    );
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 10, referenceName: "Hero", lastModifiedDate: JUN }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    const source = makeModel({ id: 1, referenceName: "Hero", lastModifiedDate: JUN, fields: fields("Headline"), isVisible: true });
+    const target = makeModel({ id: 10, referenceName: "Hero", lastModifiedDate: JAN, fields: fields(), isVisible: false });
+    const result = await pushModels([source], [target]);
+
+    expect(result.successful).toBe(1);
+    expect(saveModel).toHaveBeenCalledTimes(1);
+    expect(saveModel.mock.calls[0][0].id).toBe(10);
+    expect("isVisible" in saveModel.mock.calls[0][0]).toBe(false);
+  });
+
+  it("doesn't treat an isVisible difference alone as a change to push", async () => {
+    const { ModelMapper } = await import("lib/mappers/model-mapper");
+    new ModelMapper(state.sourceGuid, state.targetGuid).addMapping(
+      { id: 1, referenceName: "Hero", lastModifiedDate: JAN } as any,
+      { id: 10, referenceName: "Hero", lastModifiedDate: JAN } as any
+    );
+    const saveModel = jest.fn();
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    const source = makeModel({ id: 1, referenceName: "Hero", displayName: "Hero", lastModifiedDate: JUN, fields: fields(), isVisible: true });
+    const target = makeModel({ id: 10, referenceName: "Hero", displayName: "Hero", lastModifiedDate: JAN, fields: fields(), isVisible: false });
+    const result = await pushModels([source], [target]);
+
+    expect(saveModel).not.toHaveBeenCalled();
+    expect(result.skipped).toBe(1);
+  });
+
+  it("works unchanged with models pulled from an API that doesn't return isVisible", async () => {
+    const saveModel = jest.fn().mockResolvedValue(makeModel({ id: 778 }));
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeApiClient(saveModel));
+    const { pushModels } = await import("../model-pusher");
+
+    const result = await pushModels([makeModel({ referenceName: "older-api-model" })], []);
+
+    expect(result.successful).toBe(1);
+    expect("isVisible" in saveModel.mock.calls[0][0]).toBe(false);
   });
 });

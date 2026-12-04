@@ -6,6 +6,7 @@ import { Logs } from "core/logs";
 import { preflightReport } from "../preflight/preflight-report";
 import { keptTargetChanges } from "./kept-target-changes";
 import ansiColors from "ansi-colors";
+import { registerPendingModelDisable, targetSupportsModelVisibility } from "./pending-model-disables";
 
 /**
  * Two Agility models can share a `referenceName` while differing in `contentDefinitionTypeID`
@@ -42,7 +43,17 @@ function modelKindName(model: mgmtApi.Model): string {
  * sides but as different kinds (content vs component/module). Agility forbids content and component
  * models from sharing a reference name, so this can never be created; the user must reconcile it.
  */
-function crossKindCollisionMessage(source: mgmtApi.Model, target: mgmtApi.Model): string {
+function crossKindCollisionMessage(source: mgmtApi.Model, target: mgmtApi.Model, renamedTo?: string): string {
+  // PROD-3449 #3: the target model in the way is mapped to a source model that was renamed, and this
+  // run renamed it (preflight: would rename it), so the name is free on the next run.
+  if (renamedTo) {
+    return (
+      `Model "${source.referenceName}" can't be created yet: the target's ${modelKindName(target)} model with that ` +
+      `reference name is mapped to source model "${renamedTo}", ` +
+      `${state.preflight ? "which a real sync renames" : "which this run renamed"}. ` +
+      `Run the sync again to create it.`
+    );
+  }
   return (
     `Model "${source.referenceName}" is a ${modelKindName(source)} model on the source, but a ` +
     `${modelKindName(target)} model with that reference name already exists on the target. ` +
@@ -180,9 +191,39 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   // halting would be a false positive that blocks the whole sync over stale mapping residue. Ignore
   // those silently and continue.
   const liveSourceIDs = new Set<number>(models.map((m) => m.id));
-  const duplicateMappings = referenceMapper
+  let duplicateMappings = referenceMapper
     .getDuplicateSourceReferenceNames()
     .filter((d) => d.sourceIDs.some((id) => liveSourceIDs.has(id)));
+
+  // PROD-3449 #4: in an unscoped run the pull holds every source model, so a record whose source ID
+  // isn't in it is for a model deleted on the source. When exactly one record for the name is live,
+  // the dead ones are just leftovers: drop them (the target models they point at are not touched)
+  // and carry on, instead of stopping the whole sync. A scoped run (--models, --pages, --containers)
+  // can't tell deleted from out of scope, so it still stops.
+  const scopedRun =
+    !!(state.models && state.models.trim()) ||
+    !!(state.modelsWithDeps && state.modelsWithDeps.trim()) ||
+    !!(state.pages && state.pages.trim()) ||
+    !!(state.containers && state.containers.trim());
+  if (!scopedRun && duplicateMappings.length > 0) {
+    const prunable = duplicateMappings.filter((d) => d.sourceIDs.filter((id) => liveSourceIDs.has(id)).length === 1);
+    const deadIDs = prunable.reduce<number[]>(
+      (ids, d) => ids.concat(d.sourceIDs.filter((id) => !liveSourceIDs.has(id))),
+      []
+    );
+    const removed = referenceMapper.removeMappingsBySourceIDs(deadIDs, !state.preflight);
+    for (const record of removed) {
+      const detail =
+        `${state.preflight ? "would remove" : "removed"} stale model mapping: source model ${record.sourceID} ` +
+        `no longer exists on the source (target model ${record.targetID} "${record.targetReferenceName}" is left as is)`;
+      logger.log("WARN", `[Model] ${record.sourceReferenceName}: ${detail}`);
+      console.log(ansiColors.yellow(`⚠️  [Model] ${record.sourceReferenceName}: ${detail}`));
+      // A mapping fix, not a model change: a warning, so it doesn't count as an update in the totals.
+      if (state.preflight) preflightReport.recordWarning(`[Model] ${record.sourceReferenceName}: ${detail}`);
+    }
+    duplicateMappings = duplicateMappings.filter((d) => prunable.indexOf(d) === -1);
+  }
+
   if (duplicateMappings.length > 0) {
     const detail = duplicateMappings
       .map((d) => `"${d.referenceName}" (source IDs: ${d.sourceIDs.join(", ")})`)
@@ -209,7 +250,13 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   let shouldSkip: { model: mgmtApi.Model; reason: string }[] = [];
   let stubCreated = [];
   // PROD-2315: same reference name on both sides but a different kind (content vs component).
-  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model }[] = [];
+  const crossKindConflicts: { model: mgmtApi.Model; target: mgmtApi.Model; blockerSourceID?: number }[] = [];
+  // PROD-3449 #3: source model ID -> its new reference name, for models this run renames on the target.
+  const renamedThisRun = new Map<number, string>();
+  const renamedTo = (conflict: { target: mgmtApi.Model; blockerSourceID?: number }): string | undefined => {
+    const name = conflict.blockerSourceID == null ? undefined : renamedThisRun.get(conflict.blockerSourceID);
+    return name && name.toLowerCase() !== conflict.target.referenceName.toLowerCase() ? name : undefined;
+  };
 
   // PROD-2250: process source models that already have a mapping before brand-new
   // (unmapped) models. Reconciling existing target models first — using their known
@@ -332,7 +379,9 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
         ? targetData.find((t) => t.referenceName === sourceModel.referenceName) || null
         : null;
     if (crossKindTarget) {
-      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget });
+      // PROD-3449 #3: the source model it's mapped to, in case this run renames it out of the way.
+      const blockerMapping = referenceMapper.getModelMappingByID(crossKindTarget.id, "target");
+      crossKindConflicts.push({ model: sourceModel, target: crossKindTarget, blockerSourceID: blockerMapping?.sourceID });
       continue;
     }
 
@@ -428,10 +477,13 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
     for (const model of shouldCreateStub) {
       preflightReport.record({ phase: "Models", action: "create", name: model.referenceName });
       recordSavedTarget("model", model.id, model, model.referenceName);
+      // PROD-2914: a real run would create it enabled and disable it after the pages.
+      if (model.isVisible === false) registerPendingModelDisable(model.id);
     }
     for (const model of shouldUpdateFields) {
       preflightReport.record({ phase: "Models", action: "update", name: model.referenceName });
       recordSavedTarget("model", model.id, model, model.referenceName);
+      renamedThisRun.set(model.id, model.referenceName);
     }
     for (const { model, reason } of shouldSkip) {
       const isConflict = /target model has changed|no longer exists on the target/i.test(reason);
@@ -443,12 +495,13 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
       });
     }
     // PROD-2315: preview cross-kind collisions as conflicts (a real run would fail them).
-    for (const { model, target } of crossKindConflicts) {
+    for (const conflict of crossKindConflicts) {
+      const { model, target } = conflict;
       preflightReport.record({
         phase: "Models",
         action: "conflict",
         name: model.referenceName,
-        detail: crossKindCollisionMessage(model, target),
+        detail: crossKindCollisionMessage(model, target, renamedTo(conflict)),
       });
     }
     return {
@@ -496,6 +549,7 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
     // explicitly so the summary, ERROR SUMMARY, and exit status reflect reality.
     if (result === "updated") {
       successful++;
+      renamedThisRun.set(model.id, model.referenceName);
     } else {
       failed++;
       failureDetails.push({
@@ -515,8 +569,9 @@ export async function pushModels(sourceData: mgmtApi.Model[], targetData: mgmtAp
   // PROD-2315: cross-kind reference-name collisions can never be created (Agility forbids content and
   // component models sharing a name). Fail them with an actionable message that reaches the ERROR
   // SUMMARY, rather than attempting a create that is guaranteed to 409.
-  for (const { model, target } of crossKindConflicts) {
-    const message = crossKindCollisionMessage(model, target);
+  for (const conflict of crossKindConflicts) {
+    const { model } = conflict;
+    const message = crossKindCollisionMessage(model, conflict.target, renamedTo(conflict));
     logger.model.error(model, new Error(message), targetGuid);
     failed++;
     failureDetails.push({ name: model.referenceName, error: message, type: "model", guid: sourceGuid });
@@ -543,15 +598,24 @@ const createNewModel = async (
 ): Promise<{ result: "created" | "failed"; error?: string }> => {
   try {
     // process the model without fields
-    const createPayload = {
+    const createPayload: mgmtApi.Model = {
       ...model,
       id: 0,
       fields: [], // no fields for a stub
     };
+    // PROD-2914: a new model takes the source's `isVisible`, but not yet. On a new target every
+    // placement on a page counts as new, so a model created disabled would get this run's pages
+    // that use it rejected. It's created enabled (left out, the API defaults a new model to
+    // enabled), and the component availability phase disables it after the pages through
+    // model/{id}/visibility. A target without that route gets the source's value on create, as
+    // before, since nothing could disable the model later.
+    const deferDisable = model.isVisible === false && (await targetSupportsModelVisibility(apiClient, targetGuid));
+    if (deferDisable) delete createPayload.isVisible;
 
     const newModel = await apiClient.modelMethods.saveModel(createPayload, targetGuid);
     logger.model.created(model, "created", targetGuid);
     referenceMapper.addMapping(model, newModel);
+    if (deferDisable) registerPendingModelDisable(model.id);
     return { result: "created" };
   } catch (error: any) {
     // PROD-2211: saveModel can reject even though the API created the model server-side. Before
@@ -562,6 +626,7 @@ const createNewModel = async (
     if (recovered) {
       logger.model.created(model, "created", targetGuid);
       referenceMapper.addMapping(model, recovered);
+      if (model.isVisible === false && recovered.isVisible !== false) registerPendingModelDisable(model.id);
       return { result: "created" };
     }
     logger.model.error(model, error, targetGuid);
@@ -582,10 +647,14 @@ async function updateExistingModel(
   logger: Logs
 ): Promise<"updated" | "failed"> {
   try {
-    const updatePayload = {
+    // PROD-2914: `isVisible` (whether a component is disabled) belongs to the target instance, so an
+    // update never sends it: left out, the API keeps the target's value. A model created this run
+    // gets the source's value after the pages (see createNewModel).
+    const updatePayload: mgmtApi.Model = {
       ...sourceModel,
       id: targetID,
     };
+    delete updatePayload.isVisible;
 
     const updatedModel = await apiClient.modelMethods.saveModel(updatePayload, targetGuid);
     logger.model.updated(sourceModel, "updated", targetGuid);
