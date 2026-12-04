@@ -317,6 +317,18 @@ export const modelWrites: Endpoint[] = [
   },
   {
     resource: "model",
+    action: "save-availability",
+    describe: "Save a component model's availability rules (who can add it, where it can go)",
+    effect: "write",
+    sdk: ["modelMethods.saveModelAvailability"],
+    args: [
+      pos("id", "number", "Component model ID"),
+      DATA("A ModelAvailability (addableBy, allowedIn; a group left out or null keeps its rules)"),
+    ],
+    call: (c, a) => c.modelMethods.saveModelAvailability(a.id, a.data, a.guid),
+  },
+  {
+    resource: "model",
     action: "delete",
     describe: "Delete a model",
     effect: "delete",
