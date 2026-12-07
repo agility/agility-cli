@@ -325,6 +325,10 @@ describe("ContentBatchProcessor.processBatches — GEO validation 400 (PROD-2729
       skippedCount: 0,
       failedItems: [],
     });
+    mockExtract.mockReturnValue({
+      successfulItems: [{ originalItem: item, newItem: { itemID: 101 }, newId: 101 }],
+      failedItems: [],
+    });
 
     const result = await processor.processBatches([item], makeLogger(), "Test");
 
@@ -385,6 +389,56 @@ describe("ContentBatchProcessor.processBatches — GEO validation 400 (PROD-2729
     expect(save).toHaveBeenCalledTimes(2);
     expect(result.failureCount).toBe(1);
     expect(result.failedItems[0].error).toContain("status code 500");
+  });
+
+  // Code review 2026-12-07: model binding names one item per 400, so one retry isn't enough.
+  it("keeps saving while each 400 names another item, and warns for each item left out", async () => {
+    const save = jest
+      .fn()
+      .mockRejectedValueOnce(geo400("$[0].geo.schemaType: bad"))
+      .mockRejectedValueOnce(geo400("$[2].geo.schemaType: bad"))
+      .mockResolvedValueOnce([42]);
+    const processor = new ContentBatchProcessor(makeConfig({ apiClient: makeApiClient(save) }));
+    const items = [1, 2, 3].map((id) => ({ ...makeContentItem(id), geo: { summary: `item ${id}` } }));
+    jest.spyOn(processor as any, "prepareContentPayloads").mockResolvedValue({
+      prepared: preparedWithGeo(items),
+      skippedCount: 0,
+      failedItems: [],
+    });
+    mockExtract.mockReturnValue({
+      successfulItems: items.map((item, i) => ({ originalItem: item, newItem: { itemID: 100 + i }, newId: 100 + i })),
+      failedItems: [],
+    });
+
+    const result = await processor.processBatches(items, makeLogger(), "Test");
+
+    expect(save).toHaveBeenCalledTimes(3);
+    const last = save.mock.calls[2][0];
+    expect(last[0]).not.toHaveProperty("geo");
+    expect(last[1].geo).toEqual({ summary: "item 2" });
+    expect(last[2]).not.toHaveProperty("geo");
+    expect(result.failureCount).toBe(0);
+    expect(result.warnings!.map((w: any) => w.contentID)).toEqual([1, 3]);
+  });
+
+  it("reports an item that failed in the batch as a failure only, without a GEO notice", async () => {
+    const save = jest
+      .fn()
+      .mockRejectedValueOnce(geo400("items[0].geo.structuredData: is not valid JSON."))
+      .mockResolvedValueOnce([42]);
+    const processor = new ContentBatchProcessor(makeConfig({ apiClient: makeApiClient(save) }));
+    const item = { ...makeContentItem(1), geo: { structuredData: "{" } };
+    jest.spyOn(processor as any, "prepareContentPayloads").mockResolvedValue({
+      prepared: preparedWithGeo([item]),
+      skippedCount: 0,
+      failedItems: [],
+    });
+    mockExtract.mockReturnValue({ successfulItems: [], failedItems: [{ originalItem: item, error: "Title is required" }] });
+
+    const result = await processor.processBatches([item], makeLogger(), "Test");
+
+    expect(result.failureCount).toBe(1);
+    expect(result.warnings).toBeUndefined();
   });
 });
 

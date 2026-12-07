@@ -26,7 +26,15 @@ import {
   sitemapTypeLabel,
   TargetPageCandidate,
 } from "./find-same-named-target-page";
-import { GEO_NOT_COPIED_CODE, geoNotCopiedMessage, getGeoValidationError, withoutGeoFields } from "./geo-fields";
+import {
+  GEO_NOT_COPIED_CODE,
+  GEO_SEO_KEYS,
+  GeoValidationError,
+  geoNotCopiedMessage,
+  getGeoValidationError,
+  mergeGeoValidations,
+  withoutGeoFields,
+} from "./geo-fields";
 
 interface Props {
   channel: string;
@@ -552,19 +560,28 @@ export async function processPage({
     // PROD-2729: a non-blocking notice when the page's GEO data couldn't be copied.
     const geoWarnings: FailureDetail[] = [];
     let savePageResponse: any;
-    try {
-      savePageResponse = await savePage(payload);
-    } catch (saveError: any) {
-      // The Management API rejects invalid GEO input (e.g. malformed structuredData) with a 400.
-      // Keep its validation strict and save the page again without the offending GEO properties,
-      // so the target keeps its own values and one bad JSON-LD block never fails the sync.
-      const geoValidation = getGeoValidationError(saveError);
-      if (!geoValidation) throw saveError;
-
-      const message = geoNotCopiedMessage(geoValidation);
-      payload = withoutGeoFields(payload, geoValidation.strip);
-      savePageResponse = await savePage(payload);
-
+    // The Management API rejects invalid GEO input (e.g. malformed structuredData) with a 400.
+    // Keep its validation strict and save the page again without the offending GEO properties,
+    // so the target keeps its own values and one bad JSON-LD block never fails the sync. ASP.NET
+    // model binding stops at the first bad value, so a 400 may name only one property: retry once
+    // per GEO property at most (geo plus the four GEO seo keys).
+    let geoRejected: GeoValidationError | undefined;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        savePageResponse = await savePage(payload);
+        break;
+      } catch (saveError: any) {
+        const geoValidation = attempt <= GEO_SEO_KEYS.length ? getGeoValidationError(saveError) : undefined;
+        if (!geoValidation) throw saveError;
+        const stripped = withoutGeoFields(payload, geoValidation.strip);
+        // Nothing named is on the page: a retry would send the same request and fail the same way.
+        if (JSON.stringify(stripped) === JSON.stringify(payload)) throw saveError;
+        payload = stripped;
+        geoRejected = geoRejected ? mergeGeoValidations(geoRejected, geoValidation) : geoValidation;
+      }
+    }
+    if (geoRejected) {
+      const message = geoNotCopiedMessage(geoRejected);
       geoWarnings.push({
         name: page.name || `Page ${page.pageID}`,
         error: message,
@@ -574,7 +591,7 @@ export async function processPage({
         locale,
         code: GEO_NOT_COPIED_CODE,
       });
-      logger.page.skipped(page, message, locale, channel, targetGuid);
+      logger.warning(`⚠️ [${targetGuid}][${locale}][${channel}] page ${page.name} ${message}`);
     }
 
     // Process the response - with returnBatchID=true, we should always get a batch ID
@@ -707,8 +724,8 @@ export async function processPage({
           channel,
           targetGuid
         );
-        const pageWarnings = [...droppedModules, ...geoWarnings];
-        return { status: "failure", error: errorMsg, warnings: pageWarnings.length > 0 ? pageWarnings : undefined };
+        // A failed page reports no "GEO not copied" notice: nothing of it was copied.
+        return { status: "failure", error: errorMsg, warnings: droppedModules.length > 0 ? droppedModules : undefined };
       }
     } else {
       const errorMsg = "Unexpected response format";

@@ -215,9 +215,18 @@ describeIfConfigured("GEO fields round trip (PROD-2729)", () => {
     const targetID = targetPageID(INVALID_PAGE_ID);
     expect(targetID).toBeDefined();
     const after = geoPart(await target.pageMethods.getPage(targetID!, TARGET!, LOCALE));
+    const source = geoPart(sourcePages[INVALID_PAGE_ID]);
     // The rejected values never reach the target.
-    expect(after).not.toEqual(geoPart(sourcePages[INVALID_PAGE_ID]));
-    expect(after).toEqual(invalidTargetBefore);
+    expect(after).not.toEqual(source);
+    // What was left out keeps the target's value; anything the API didn't reject still copies
+    // (e.g. valid GEO seo keys when only geo.structuredData was bad).
+    const leftOut = (/\(([^)]*) left out;/.exec(warning.error)?.[1] || "").split(", ").filter(Boolean);
+    const expectedSeo: Record<string, any> = {};
+    for (const key of GEO_SEO_KEYS) {
+      const value = leftOut.includes(`seo.${key}`) ? invalidTargetBefore.seo[key] : source.seo[key];
+      if (value !== undefined) expectedSeo[key] = value;
+    }
+    expect(after).toEqual({ geo: leftOut.includes("geo") ? invalidTargetBefore.geo : source.geo, seo: expectedSeo });
   });
 });
 

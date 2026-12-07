@@ -159,11 +159,25 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(
       getItemGeoValidationErrors(sdkError(500, { exceptionMessage: "items[0].geo.summary: boom" }), 1)
     ).toBeUndefined();
-    const out = getItemGeoValidationErrors(
-      sdkError(400, { exceptionMessage: "items[5].geo.summary: is too long." }),
-      2
-    )!;
-    // No index in range, so it falls back to every item (stripping only ever keeps the target's values).
-    expect(Array.from(out.keys())).toEqual([0, 1]);
+    // An index this request doesn't have: don't guess which item it means, fail the batch as before.
+    expect(
+      getItemGeoValidationErrors(sdkError(400, { exceptionMessage: "items[5].geo.summary: is too long." }), 2)
+    ).toBeUndefined();
+  });
+
+  // Code review 2026-12-07: only top-level GEO paths count.
+  it("doesn't read a content field named geo, or a nested seo path, as GEO", () => {
+    expect(
+      getItemGeoValidationErrors(sdkError(400, { exceptionMessage: "items[0].fields.geo: is required." }), 1)
+    ).toBeUndefined();
+    expect(getGeoValidationError(sdkError(400, { exceptionMessage: "fields.seo.title: is too long." }))).toBeUndefined();
+    expect(getGeoValidationError(sdkError(400, { exceptionMessage: "The field Geo: is required." }))).toBeUndefined();
+  });
+
+  it("still reads model-binding and item-prefixed paths", () => {
+    expect(getGeoValidationError(sdkError(400, { errors: { "$.geo.schemaType": ["bad"] } }))?.strip).toEqual(["geo"]);
+    expect(getGeoValidationError(sdkError(400, { errors: { "$.seo.Title": ["bad"] } }))?.strip).toEqual(["seo.title"]);
+    const byIndex = getItemGeoValidationErrors(sdkError(400, { errors: { "$[1].geo.schemaType": ["bad"] } }), 2)!;
+    expect(Array.from(byIndex.keys())).toEqual([1]);
   });
 });

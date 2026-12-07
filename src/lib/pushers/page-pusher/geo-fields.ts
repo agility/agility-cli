@@ -37,8 +37,15 @@ export interface GeoValidationError {
   structuredDataOnly: boolean;
 }
 
+/**
+ * A top-level GEO path and its colon, as the Management API writes it: "geo.structuredData:",
+ * "seo.title:", a model-binding "$.geo.schemaType:", or an item-prefixed "items[3].geo…:" /
+ * "$[3].geo…:". Only those anchors count, so a content field path such as "items[0].fields.geo:"
+ * or "fields.seo.title:" is never read as GEO. Case-sensitive (the API emits camelCase); the seo
+ * key itself is matched either way round because model binding may echo .NET property names.
+ */
 const GEO_PATH =
-  /(?:^|[\s"'$.[])((?:geo(?:\.[A-Za-z]+)*)|(?:seo\.(?:title|canonicalUrl|robots|ogImage)(?:\.[A-Za-z]+)*))\s*:/gi;
+  /(?:^|[\s"'])(?:\$\.|(?:items|\$)\[\d+\]\.)?(geo(?:\.[A-Za-z]+)*|seo\.(?:[Tt]itle|[Cc]anonicalUrl|[Rr]obots|[Oo]gImage)(?:\.[A-Za-z]+)*)\s*:/g;
 
 function canonicalSeoKey(key: string): string | undefined {
   return GEO_SEO_KEYS.find((k) => k.toLowerCase() === key.toLowerCase());
@@ -109,10 +116,12 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
   if (!overall) return undefined;
 
   const byIndex = new Map<number, GeoValidationError>();
+  let namesAnIndex = false;
   const segments = overall.message.split(/(?=(?:items|\$)\[\d+\]\.)/);
   for (const segment of segments) {
     const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(segment);
     if (!indexMatch) continue;
+    namesAnIndex = true;
     const index = parseInt(indexMatch[1], 10);
     if (index < 0 || index >= itemCount) continue;
     const parsed = parseGeoPaths(segment.slice(indexMatch[0].length));
@@ -131,9 +140,20 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
     }
   }
   if (byIndex.size > 0) return byIndex;
+  // Indexes we can't place (out of range for this request): don't guess, fail the batch as before.
+  if (namesAnIndex) return undefined;
 
   for (let i = 0; i < itemCount; i++) byIndex.set(i, { ...overall, strip: [...overall.strip] });
   return byIndex;
+}
+
+/** One error for a page or item rejected over more than one save (each 400 may name only one path). */
+export function mergeGeoValidations(a: GeoValidationError, b: GeoValidationError): GeoValidationError {
+  return {
+    message: `${a.message} ${b.message}`,
+    strip: [...a.strip, ...b.strip.filter((s) => !a.strip.includes(s))],
+    structuredDataOnly: a.structuredDataOnly && b.structuredDataOnly,
+  };
 }
 
 function parseGeoPaths(message: string): Omit<GeoValidationError, "message"> | undefined {

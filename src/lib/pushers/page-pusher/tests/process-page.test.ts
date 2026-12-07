@@ -99,6 +99,7 @@ function makeApiClient(sitemap: any[] = [{ name: "website", digitalChannelID: 1 
 
 function makeLogger(): any {
   return {
+    warning: jest.fn(),
     page: {
       created: jest.fn(),
       updated: jest.fn(),
@@ -1343,13 +1344,9 @@ describe("processPage — GEO fields (PROD-2729)", () => {
     );
     expect(result.warnings![0].error).toContain("GEO not copied: invalid structured data");
     expect(result.warnings![0].error).toContain("geo.structuredData: is not valid JSON");
-    expect(logger.page.skipped).toHaveBeenCalledWith(
-      page,
-      expect.stringContaining("GEO not copied"),
-      "en-us",
-      "website",
-      "tgt"
-    );
+    // Logged as a warning, not as "skipped": the page itself was saved.
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("GEO not copied"));
+    expect(logger.page.skipped).not.toHaveBeenCalled();
     expect(logger.page.error).not.toHaveBeenCalled();
   });
 
@@ -1410,5 +1407,36 @@ describe("processPage — GEO fields (PROD-2729)", () => {
     expect(result.status).toBe("failure");
     expect(result.error).toContain("network error");
     expect(apiClient.pageMethods.savePage).toHaveBeenCalledTimes(2);
+  });
+
+  // Code review 2026-12-07: model binding names one bad value per 400.
+  it("keeps leaving GEO properties out while each 400 names another one, and reports them together", async () => {
+    const apiClient = makeApiClient();
+    apiClient.pageMethods.savePage = jest
+      .fn()
+      .mockRejectedValueOnce(sdkError(400, { status: 400, errors: { "$.seo.canonicalUrl": ["bad"] } }))
+      .mockRejectedValueOnce(sdkError(400, { status: 400, errors: { "$.geo.schemaType": ["bad"] } }))
+      .mockResolvedValueOnce([100]);
+    const page = makePage({ seo: SEO, geo: GEO });
+
+    const result = await processPage(makeProps({ apiClient, page }));
+
+    expect(result.status).toBe("success");
+    const calls = (apiClient.pageMethods.savePage as jest.Mock).mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(calls[2][0]).not.toHaveProperty("geo");
+    expect(calls[2][0].seo).not.toHaveProperty("canonicalUrl");
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings![0].error).toContain("(seo.canonicalUrl, geo left out");
+  });
+
+  it("doesn't resend an unchanged page when the 400 names GEO data the page doesn't carry", async () => {
+    const apiClient = makeApiClient();
+    apiClient.pageMethods.savePage = jest.fn().mockRejectedValue(geoValidation400("geo.summary: is too long."));
+
+    const result = await processPage(makeProps({ apiClient, page: makePage({ geo: undefined }) }));
+
+    expect(result.status).toBe("failure");
+    expect(apiClient.pageMethods.savePage).toHaveBeenCalledTimes(1);
   });
 });
