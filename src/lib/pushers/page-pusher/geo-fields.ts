@@ -40,7 +40,8 @@ export interface GeoValidationError {
 /**
  * A top-level GEO path and its colon, as the Management API writes it: "geo.structuredData:",
  * "seo.title:", a model-binding "$.geo.schemaType:", or an item-prefixed "items[3].geo…:" /
- * "$[3].geo…:". Only those anchors count, so a content field path such as "items[0].fields.geo:"
+ * "$[3].geo…:". Under geo, JSON-LD block paths count too: "geo.structuredData[1]:",
+ * "geo.structuredData.@graph[0]:", "geo.structuredData[0].@graph[1]:". Only those anchors count, so a content field path such as "items[0].fields.geo:"
  * or "fields.seo.title:" is never read as GEO. Case-sensitive (the API emits camelCase); the seo
  * key itself is matched either way round because model binding may echo .NET property names.
  */
@@ -48,11 +49,14 @@ const GEO_PATH =
   /(?:^|[\s"'])(?:\$\.|(?:items|\$)\[\d+\]\.)?(geo(?:\.@?[A-Za-z]+|\[\d+\])*|seo\.(?:[Tt]itle|[Cc]anonicalUrl|[Rr]obots|[Oo]gImage)(?:\.[A-Za-z]+)*)\s*:/g;
 
 /**
- * The Management API echoes a rejected value back ("must be one of …, (was 'x')"). That text is
- * the user's, so it's dropped before any path or item index is read from the message.
+ * The Management API echoes a rejected value back ("must be one of …, (was 'x')."). That text is
+ * the user's, so it's masked before any path or item index is read from the message. The echo
+ * ends at the API's own terminator, "')." followed by a space or the end, so a value containing
+ * "')" can't end it early. Masked with the same length, so offsets found in the masked text can
+ * slice the original message (warnings keep the user's value).
  */
-function withoutEchoedValues(message: string): string {
-  return message.replace(/\(was '(?:[^']|'(?!\)))*'\)/g, "(was …)");
+function maskEchoedValues(message: string): string {
+  return message.replace(/\(was '[\s\S]*?'\)\.(?=\s|$)/g, (echo) => "~".repeat(echo.length));
 }
 
 function canonicalSeoKey(key: string): string | undefined {
@@ -103,7 +107,7 @@ export function getGeoValidationError(error: any): GeoValidationError | undefine
   const message = pieces.join(" ").trim();
   if (!message) return undefined;
 
-  const parsed = parseGeoPaths(withoutEchoedValues(message));
+  const parsed = parseGeoPaths(maskEchoedValues(message));
   if (!parsed) return undefined;
   return { message, ...parsed };
 }
@@ -125,14 +129,19 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
 
   const byIndex = new Map<number, GeoValidationError>();
   let namesAnIndex = false;
-  const segments = withoutEchoedValues(overall.message).split(/(?=(?:items|\$)\[\d+\]\.)/);
-  for (const segment of segments) {
-    const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(segment);
+  // Split where an item prefix starts, found in the masked text, and cut the raw text there.
+  const masked = maskEchoedValues(overall.message);
+  const starts = Array.from(masked.matchAll(/(?:items|\$)\[\d+\]\./g), (m) => m.index!);
+  const bounds = [0, ...starts.filter((i) => i > 0), masked.length];
+  for (let b = 0; b < bounds.length - 1; b++) {
+    const maskedSegment = masked.slice(bounds[b], bounds[b + 1]);
+    const segment = overall.message.slice(bounds[b], bounds[b + 1]);
+    const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(maskedSegment);
     if (!indexMatch) continue;
     namesAnIndex = true;
     const index = parseInt(indexMatch[1], 10);
     if (index < 0 || index >= itemCount) continue;
-    const parsed = parseGeoPaths(segment.slice(indexMatch[0].length));
+    const parsed = parseGeoPaths(maskedSegment.slice(indexMatch[0].length));
     if (!parsed) continue;
     const existing = byIndex.get(index);
     if (existing) {

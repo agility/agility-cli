@@ -203,6 +203,17 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(Array.from(items.keys())).toEqual([0]);
   });
 
+  it("isn't fooled by an echoed value containing \"')\", and keeps the value in the item's message", () => {
+    const items = getItemGeoValidationErrors(
+      sdkError(400, {
+        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'x') items[1].geo.summary: (y').",
+      }),
+      2
+    )!;
+    expect(Array.from(items.keys())).toEqual([0]);
+    expect(items.get(0)!.message).toContain("(was 'x') items[1].geo.summary: (y')");
+  });
+
   it("still reads model-binding and item-prefixed paths", () => {
     expect(getGeoValidationError(sdkError(400, { errors: { "$.geo.schemaType": ["bad"] } }))?.strip).toEqual(["geo"]);
     expect(getGeoValidationError(sdkError(400, { errors: { "$.seo.Title": ["bad"] } }))?.strip).toEqual(["seo.title"]);
