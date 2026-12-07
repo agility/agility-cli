@@ -45,7 +45,15 @@ export interface GeoValidationError {
  * key itself is matched either way round because model binding may echo .NET property names.
  */
 const GEO_PATH =
-  /(?:^|[\s"'])(?:\$\.|(?:items|\$)\[\d+\]\.)?(geo(?:\.[A-Za-z]+)*|seo\.(?:[Tt]itle|[Cc]anonicalUrl|[Rr]obots|[Oo]gImage)(?:\.[A-Za-z]+)*)\s*:/g;
+  /(?:^|[\s"'])(?:\$\.|(?:items|\$)\[\d+\]\.)?(geo(?:\.@?[A-Za-z]+|\[\d+\])*|seo\.(?:[Tt]itle|[Cc]anonicalUrl|[Rr]obots|[Oo]gImage)(?:\.[A-Za-z]+)*)\s*:/g;
+
+/**
+ * The Management API echoes a rejected value back ("must be one of …, (was 'x')"). That text is
+ * the user's, so it's dropped before any path or item index is read from the message.
+ */
+function withoutEchoedValues(message: string): string {
+  return message.replace(/\(was '(?:[^']|'(?!\)))*'\)/g, "(was …)");
+}
 
 function canonicalSeoKey(key: string): string | undefined {
   return GEO_SEO_KEYS.find((k) => k.toLowerCase() === key.toLowerCase());
@@ -95,7 +103,7 @@ export function getGeoValidationError(error: any): GeoValidationError | undefine
   const message = pieces.join(" ").trim();
   if (!message) return undefined;
 
-  const parsed = parseGeoPaths(message);
+  const parsed = parseGeoPaths(withoutEchoedValues(message));
   if (!parsed) return undefined;
   return { message, ...parsed };
 }
@@ -117,7 +125,7 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
 
   const byIndex = new Map<number, GeoValidationError>();
   let namesAnIndex = false;
-  const segments = overall.message.split(/(?=(?:items|\$)\[\d+\]\.)/);
+  const segments = withoutEchoedValues(overall.message).split(/(?=(?:items|\$)\[\d+\]\.)/);
   for (const segment of segments) {
     const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(segment);
     if (!indexMatch) continue;

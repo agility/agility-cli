@@ -174,6 +174,35 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(getGeoValidationError(sdkError(400, { exceptionMessage: "The field Geo: is required." }))).toBeUndefined();
   });
 
+  // Code review 2026-12-07 (round 2): JSON-LD block paths from the Management API.
+  it("reads JSON-LD block paths inside structuredData as structured-data errors", () => {
+    const array = getGeoValidationError(
+      sdkError(400, { exceptionMessage: "geo.structuredData[1]: each JSON-LD block must be a JSON object." })
+    );
+    expect(array).toEqual(expect.objectContaining({ strip: ["geo"], structuredDataOnly: true }));
+    const graph = getItemGeoValidationErrors(
+      sdkError(400, {
+        exceptionMessage:
+          "items[0].geo.summary: is too long. items[1].geo.structuredData.@graph[0]: each @graph entry must be a JSON object.",
+      }),
+      2
+    )!;
+    expect(Array.from(graph.keys())).toEqual([0, 1]);
+    expect(graph.get(1)!.structuredDataOnly).toBe(true);
+  });
+
+  it("ignores paths inside an echoed value", () => {
+    const echoed = getGeoValidationError(
+      sdkError(400, { exceptionMessage: "geo.schemaType: must be one of WebPage, AboutPage (was 'x seo.title: y')." })
+    )!;
+    expect(echoed.strip).toEqual(["geo"]);
+    const items = getItemGeoValidationErrors(
+      sdkError(400, { exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'a items[5].geo.summary: b')." }),
+      2
+    )!;
+    expect(Array.from(items.keys())).toEqual([0]);
+  });
+
   it("still reads model-binding and item-prefixed paths", () => {
     expect(getGeoValidationError(sdkError(400, { errors: { "$.geo.schemaType": ["bad"] } }))?.strip).toEqual(["geo"]);
     expect(getGeoValidationError(sdkError(400, { errors: { "$.seo.Title": ["bad"] } }))?.strip).toEqual(["seo.title"]);

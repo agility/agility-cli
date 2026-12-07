@@ -321,10 +321,11 @@ export class ContentBatchProcessor {
 
         // PROD-2729: a "GEO not copied" notice only for items that were saved; an item that then
         // failed in the batch is reported as a failure alone.
-        const savedIds = new Set(successfulItems.map((item) => item.originalItem?.contentID));
+        // By position in what was sent: the same contentID can appear twice in a batch.
+        const savedIndexes = new Set(successfulItems.map((item) => item.index));
         geoRejected.forEach((validation, idx) => {
           const source = prepared[idx]?.source;
-          if (!savedIds.has(source?.contentID)) return;
+          if (!savedIndexes.has(idx)) return;
           const warning: FailureDetail = {
             name: source?.properties?.referenceName || `Content ${source?.contentID}`,
             error: geoNotCopiedMessage(validation),
