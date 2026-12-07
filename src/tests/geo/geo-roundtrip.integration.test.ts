@@ -74,6 +74,8 @@ const describeIfConfigured = configured ? describe : describe.skip;
 
 const GEO_SEO_KEYS = ["title", "canonicalUrl", "robots", "ogImage"];
 const CLI = path.resolve(__dirname, "../../../dist/index.js");
+// When this file started: a summary written after it belongs to this run.
+const RUN_STARTED_AT = Date.now();
 
 /** The GEO part of a page: `geo` plus the GEO seo keys, with unset keys left out. */
 function geoPart(page: any): { geo: any; seo: Record<string, any> } {
@@ -325,9 +327,18 @@ if (!configured) {
   (INVALID_ITEM_ID > 0 ? it : it.skip)(
     "reports the invalid item as 'GEO not copied' and keeps the target's GEO data",
     async () => {
-      const warning = (run.summary.warnings || []).find(
-        (w: any) => w.code === "geoNotCopied" && w.contentID === INVALID_ITEM_ID
-      );
+      const geoWarning = (summary: any) =>
+        (summary?.warnings || []).find((w: any) => w.code === "geoNotCopied" && w.contentID === INVALID_ITEM_ID);
+      let warning = geoWarning(run.summary);
+      if (!warning) {
+        // A page sync carries a dynamic page's list items too, so when the page block ran first
+        // (same work dir) it saved the item and reported it, and this container sync skips the
+        // unchanged item. Accept that run's report, but only if it was written during this run.
+        const pageSummaryPath = path.join(workDir, "summary.json");
+        if (fs.existsSync(pageSummaryPath) && fs.statSync(pageSummaryPath).mtimeMs >= RUN_STARTED_AT) {
+          warning = geoWarning(JSON.parse(fs.readFileSync(pageSummaryPath, "utf8")));
+        }
+      }
       expect(warning).toBeDefined();
       expect(warning.error).toMatch(/^GEO not copied: /);
 
