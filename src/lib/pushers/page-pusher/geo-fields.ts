@@ -41,22 +41,24 @@ export interface GeoValidationError {
  * A top-level GEO path and its colon, as the Management API writes it: "geo.structuredData:",
  * "seo.title:", a model-binding "$.geo.schemaType:", or an item-prefixed "items[3].geo…:" /
  * "$[3].geo…:". Under geo, JSON-LD block paths count too: "geo.structuredData[1]:",
- * "geo.structuredData.@graph[0]:", "geo.structuredData[0].@graph[1]:". Only those anchors count, so a content field path such as "items[0].fields.geo:"
- * or "fields.seo.title:" is never read as GEO. Case-sensitive (the API emits camelCase); the seo
- * key itself is matched either way round because model binding may echo .NET property names.
+ * "geo.structuredData.@graph[0]:", "geo.structuredData[0].@graph[1]:". Only those anchors count,
+ * so a content field path such as "items[0].fields.geo:" or "fields.seo.title:" is never read as
+ * GEO. Case-sensitive (the API emits camelCase); the seo key itself is matched either way round
+ * because model binding may echo .NET property names.
  */
 const GEO_PATH =
   /(?:^|[\s"'])(?:\$\.|(?:items|\$)\[\d+\]\.)?(geo(?:\.@?[A-Za-z]+|\[\d+\])*|seo\.(?:[Tt]itle|[Cc]anonicalUrl|[Rr]obots|[Oo]gImage)(?:\.[A-Za-z]+)*)\s*:/g;
 
 /**
  * The Management API echoes a rejected value back ("must be one of …, (was 'x')."). That text is
- * the user's, so it's masked before any path or item index is read from the message. The echo
- * ends at the API's own terminator, "')." followed by a space or the end, so a value containing
- * "')" can't end it early. Masked with the same length, so offsets found in the masked text can
- * slice the original message (warnings keep the user's value).
+ * the user's, so it's masked before any path or item index is read from the message. The mask
+ * keeps the message's length, so offsets found in the masked text can cut the original message
+ * and notices keep the user's value. Known limit: a value that itself contains "')" followed by
+ * something path-shaped can still be read as a path. The worst case is that a valid GEO property
+ * is left out of the save and reported; the target keeps its own value, and nothing fails.
  */
 function maskEchoedValues(message: string): string {
-  return message.replace(/\(was '[\s\S]*?'\)\.(?=\s|$)/g, (echo) => "~".repeat(echo.length));
+  return message.replace(/\(was '(?:[^']|'(?!\)))*'\)/g, (echo) => "~".repeat(echo.length));
 }
 
 function canonicalSeoKey(key: string): string | undefined {
@@ -208,5 +210,9 @@ export function withoutGeoFields<T extends Record<string, any>>(payload: T, stri
 /** The warning text recorded for a page or content item whose GEO data was not copied. */
 export function geoNotCopiedMessage(validation: GeoValidationError): string {
   const what = validation.structuredDataOnly ? "invalid structured data" : "invalid GEO fields";
-  return `GEO not copied: ${what} (${validation.strip.join(", ")} left out; the target keeps its existing values). ${validation.message}`;
+  // The API's message can echo a long user value back; keep the notice one readable line.
+  const detail = validation.message.replace(/\s+/g, " ");
+  const shown = detail.length > 500 ? `${detail.slice(0, 500)}…` : detail;
+  const leftOut = validation.strip.join(", ");
+  return `GEO not copied: ${what} (${leftOut} left out; the target keeps its existing values). ${shown}`;
 }

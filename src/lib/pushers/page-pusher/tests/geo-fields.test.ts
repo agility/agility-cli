@@ -170,7 +170,9 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(
       getItemGeoValidationErrors(sdkError(400, { exceptionMessage: "items[0].fields.geo: is required." }), 1)
     ).toBeUndefined();
-    expect(getGeoValidationError(sdkError(400, { exceptionMessage: "fields.seo.title: is too long." }))).toBeUndefined();
+    expect(
+      getGeoValidationError(sdkError(400, { exceptionMessage: "fields.seo.title: is too long." }))
+    ).toBeUndefined();
     expect(getGeoValidationError(sdkError(400, { exceptionMessage: "The field Geo: is required." }))).toBeUndefined();
   });
 
@@ -197,21 +199,35 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     )!;
     expect(echoed.strip).toEqual(["geo"]);
     const items = getItemGeoValidationErrors(
-      sdkError(400, { exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'a items[5].geo.summary: b')." }),
+      sdkError(400, {
+        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'a items[5].geo.summary: b').",
+      }),
       2
     )!;
     expect(Array.from(items.keys())).toEqual([0]);
   });
 
-  it("isn't fooled by an echoed value containing \"')\", and keeps the value in the item's message", () => {
+  it("keeps the echoed value in the item's message, and masks an echo with no trailing dot", () => {
     const items = getItemGeoValidationErrors(
       sdkError(400, {
-        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'x') items[1].geo.summary: (y').",
+        exceptionMessage:
+          "items[0].geo.schemaType: must be one of WebPage (was 'a items[5].geo.summary: b') items[1].geo.ai.crawl: bad (was 'c')",
       }),
       2
     )!;
-    expect(Array.from(items.keys())).toEqual([0]);
-    expect(items.get(0)!.message).toContain("(was 'x') items[1].geo.summary: (y')");
+    expect(Array.from(items.keys())).toEqual([0, 1]);
+    expect(items.get(0)!.message).toContain("(was 'a items[5].geo.summary: b')");
+  });
+
+  it("keeps a notice to one line of reasonable length", () => {
+    const long = "x".repeat(2000);
+    const message = geoNotCopiedMessage({
+      message: `geo.schemaType: bad (was '${long}\nmore').`,
+      strip: ["geo"],
+      structuredDataOnly: false,
+    });
+    expect(message).not.toContain("\n");
+    expect(message.length).toBeLessThan(700);
   });
 
   it("still reads model-binding and item-prefixed paths", () => {
