@@ -55,7 +55,8 @@ const GEO_PATH =
  * keeps the message's length, so offsets found in the masked text can cut the original message
  * and notices keep the user's value. Known limit: a value that itself contains "')" followed by
  * something path-shaped can still be read as a path. The worst case is that a valid GEO property
- * is left out of the save and reported; the target keeps its own value, and nothing fails.
+ * is left out of the save and reported (the target keeps its own value), or that the batch fails
+ * as it would have without this retry. Nothing is ever cleared on the target.
  */
 const ECHOED_VALUE = /\(was '(?:[^']|'(?!\)))*'\)/g;
 
@@ -132,6 +133,7 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
   if (!overall) return undefined;
 
   const byIndex = new Map<number, GeoValidationError>();
+  let namesAnIndex = false;
   // Split where an item prefix starts, found in the masked text, and cut the raw text there.
   const masked = maskEchoedValues(overall.message);
   const starts = Array.from(masked.matchAll(/(?:items|\$)\[\d+\]\./g), (m) => m.index!);
@@ -141,6 +143,7 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
     const segment = overall.message.slice(bounds[b], bounds[b + 1]);
     const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(maskedSegment);
     if (!indexMatch) continue;
+    namesAnIndex = true;
     const index = parseInt(indexMatch[1], 10);
     if (index < 0 || index >= itemCount) continue;
     const parsed = parseGeoPaths(maskedSegment.slice(indexMatch[0].length));
@@ -159,10 +162,8 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
     }
   }
   if (byIndex.size > 0) return byIndex;
-  // The message is item-prefixed (as the API writes multi-item errors) but names no item we sent:
-  // don't guess, fail the batch as before. Judged on how the message itself starts, so a prefix
-  // inside an echoed value can't turn an unprefixed message into this case.
-  if (/^\s*(?:items|\$)\[\d+\]\./.test(masked)) return undefined;
+  // Item-prefixed errors that name no item we sent: don't guess, fail the batch as before.
+  if (namesAnIndex) return undefined;
 
   for (let i = 0; i < itemCount; i++) byIndex.set(i, { ...overall, strip: [...overall.strip] });
   return byIndex;
@@ -213,13 +214,16 @@ export function withoutGeoFields<T extends Record<string, any>>(payload: T, stri
 export function geoNotCopiedMessage(validation: GeoValidationError): string {
   const what = validation.structuredDataOnly ? "invalid structured data" : "invalid GEO fields";
   // The API can echo a long user value back: shorten each echo on its own (by code point), so
-  // the reason for every property left out still shows, and keep the notice on one line.
-  const detail = validation.message
-    .replace(ECHOED_VALUE, (echo) => {
-      const chars = Array.from(echo);
-      return chars.length > 120 ? `${chars.slice(0, 100).join("")}…')` : echo;
-    })
-    .replace(/\s+/g, " ");
+  // the reason for every property left out still shows; then cap the whole line, on one line.
+  const shortened = Array.from(
+    validation.message
+      .replace(ECHOED_VALUE, (echo) => {
+        const chars = Array.from(echo);
+        return chars.length > 120 ? `${chars.slice(0, 100).join("")}…')` : echo;
+      })
+      .replace(/\s+/g, " ")
+  );
+  const detail = shortened.length > 1000 ? `${shortened.slice(0, 1000).join("")}…` : shortened.join("");
   const leftOut = validation.strip.join(", ");
   return `GEO not copied: ${what} (${leftOut} left out; the target keeps its existing values). ${detail}`;
 }

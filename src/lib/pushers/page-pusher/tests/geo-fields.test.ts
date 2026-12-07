@@ -219,23 +219,27 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(items.get(0)!.message).toContain("(was 'a items[5].geo.summary: b')");
   });
 
-  it("never fails a batch over an item prefix inside an echoed value (worst case: over-stripping)", () => {
-    // Unprefixed message (single-item save): still attributed to the item, not refused.
-    const single = getItemGeoValidationErrors(
+  it("pins how item prefixes are judged: real ones place the error, unplaceable ones fail the batch", () => {
+    // Leading text before a real prefix (a model-binding "$:" error, or a preamble).
+    expect(
+      getItemGeoValidationErrors(
+        sdkError(400, { exceptionMessage: "Validation failed: items[5].geo.summary: is too long." }),
+        2
+      )
+    ).toBeUndefined();
+    const placed = getItemGeoValidationErrors(
+      sdkError(400, { exceptionMessage: "Validation failed: items[1].geo.summary: is too long." }),
+      2
+    )!;
+    expect(Array.from(placed.entries()).map(([i, v]) => [i, v.strip])).toEqual([[1, ["geo"]]]);
+    // A prefix inside a properly closed echo is masked and doesn't count.
+    const echoed = getItemGeoValidationErrors(
       sdkError(400, {
-        exceptionMessage: "geo.schemaType: must be one of WebPage (was 'Foo') items[9].geo.summary: z').",
-      }),
-      1
-    );
-    expect(single && Array.from(single.keys())).toEqual([0]);
-    // Prefixed message: the real item is found; a fake in-range prefix may only over-strip.
-    const prefixed = getItemGeoValidationErrors(
-      sdkError(400, {
-        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'Foo') items[1].geo.summary: z').",
+        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'a items[1].geo.summary: b').",
       }),
       2
-    );
-    expect(prefixed && Array.from(prefixed.keys())).toContain(0);
+    )!;
+    expect(Array.from(echoed.entries()).map(([i, v]) => [i, v.strip])).toEqual([[0, ["geo"]]]);
   });
 
   it("keeps a notice to one line, shortening each long echo so every reason still shows", () => {
@@ -248,6 +252,13 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(message).not.toContain("\n");
     expect(message.length).toBeLessThan(400);
     expect(message).toContain("seo.title: is too long.");
+    // Text outside an echo is capped too.
+    const unclosed = geoNotCopiedMessage({
+      message: `geo.summary: ${"y".repeat(5000)}`,
+      strip: ["geo"],
+      structuredDataOnly: false,
+    });
+    expect(unclosed.length).toBeLessThan(1200);
   });
 
   it("still reads model-binding and item-prefixed paths", () => {
