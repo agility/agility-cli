@@ -57,8 +57,10 @@ const GEO_PATH =
  * something path-shaped can still be read as a path. The worst case is that a valid GEO property
  * is left out of the save and reported; the target keeps its own value, and nothing fails.
  */
+const ECHOED_VALUE = /\(was '(?:[^']|'(?!\)))*'\)/g;
+
 function maskEchoedValues(message: string): string {
-  return message.replace(/\(was '(?:[^']|'(?!\)))*'\)/g, (echo) => "~".repeat(echo.length));
+  return message.replace(ECHOED_VALUE, (echo) => "~".repeat(echo.length));
 }
 
 function canonicalSeoKey(key: string): string | undefined {
@@ -130,7 +132,6 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
   if (!overall) return undefined;
 
   const byIndex = new Map<number, GeoValidationError>();
-  let namesAnIndex = false;
   // Split where an item prefix starts, found in the masked text, and cut the raw text there.
   const masked = maskEchoedValues(overall.message);
   const starts = Array.from(masked.matchAll(/(?:items|\$)\[\d+\]\./g), (m) => m.index!);
@@ -140,7 +141,6 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
     const segment = overall.message.slice(bounds[b], bounds[b + 1]);
     const indexMatch = /^(?:items|\$)\[(\d+)\]\./.exec(maskedSegment);
     if (!indexMatch) continue;
-    namesAnIndex = true;
     const index = parseInt(indexMatch[1], 10);
     if (index < 0 || index >= itemCount) continue;
     const parsed = parseGeoPaths(maskedSegment.slice(indexMatch[0].length));
@@ -159,8 +159,10 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
     }
   }
   if (byIndex.size > 0) return byIndex;
-  // Indexes we can't place (out of range for this request): don't guess, fail the batch as before.
-  if (namesAnIndex) return undefined;
+  // The message is item-prefixed (as the API writes multi-item errors) but names no item we sent:
+  // don't guess, fail the batch as before. Judged on how the message itself starts, so a prefix
+  // inside an echoed value can't turn an unprefixed message into this case.
+  if (/^\s*(?:items|\$)\[\d+\]\./.test(masked)) return undefined;
 
   for (let i = 0; i < itemCount; i++) byIndex.set(i, { ...overall, strip: [...overall.strip] });
   return byIndex;
@@ -210,9 +212,14 @@ export function withoutGeoFields<T extends Record<string, any>>(payload: T, stri
 /** The warning text recorded for a page or content item whose GEO data was not copied. */
 export function geoNotCopiedMessage(validation: GeoValidationError): string {
   const what = validation.structuredDataOnly ? "invalid structured data" : "invalid GEO fields";
-  // The API's message can echo a long user value back; keep the notice one readable line.
-  const detail = validation.message.replace(/\s+/g, " ");
-  const shown = detail.length > 500 ? `${detail.slice(0, 500)}…` : detail;
+  // The API can echo a long user value back: shorten each echo on its own (by code point), so
+  // the reason for every property left out still shows, and keep the notice on one line.
+  const detail = validation.message
+    .replace(ECHOED_VALUE, (echo) => {
+      const chars = Array.from(echo);
+      return chars.length > 120 ? `${chars.slice(0, 100).join("")}…')` : echo;
+    })
+    .replace(/\s+/g, " ");
   const leftOut = validation.strip.join(", ");
-  return `GEO not copied: ${what} (${leftOut} left out; the target keeps its existing values). ${shown}`;
+  return `GEO not copied: ${what} (${leftOut} left out; the target keeps its existing values). ${detail}`;
 }

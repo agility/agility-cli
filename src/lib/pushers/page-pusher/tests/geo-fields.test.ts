@@ -219,15 +219,35 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(items.get(0)!.message).toContain("(was 'a items[5].geo.summary: b')");
   });
 
-  it("keeps a notice to one line of reasonable length", () => {
+  it("never fails a batch over an item prefix inside an echoed value (worst case: over-stripping)", () => {
+    // Unprefixed message (single-item save): still attributed to the item, not refused.
+    const single = getItemGeoValidationErrors(
+      sdkError(400, {
+        exceptionMessage: "geo.schemaType: must be one of WebPage (was 'Foo') items[9].geo.summary: z').",
+      }),
+      1
+    );
+    expect(single && Array.from(single.keys())).toEqual([0]);
+    // Prefixed message: the real item is found; a fake in-range prefix may only over-strip.
+    const prefixed = getItemGeoValidationErrors(
+      sdkError(400, {
+        exceptionMessage: "items[0].geo.schemaType: must be one of WebPage (was 'Foo') items[1].geo.summary: z').",
+      }),
+      2
+    );
+    expect(prefixed && Array.from(prefixed.keys())).toContain(0);
+  });
+
+  it("keeps a notice to one line, shortening each long echo so every reason still shows", () => {
     const long = "x".repeat(2000);
     const message = geoNotCopiedMessage({
-      message: `geo.schemaType: bad (was '${long}\nmore').`,
-      strip: ["geo"],
+      message: `geo.schemaType: bad (was '${long}\nmore'). seo.title: is too long.`,
+      strip: ["geo", "seo.title"],
       structuredDataOnly: false,
     });
     expect(message).not.toContain("\n");
-    expect(message.length).toBeLessThan(700);
+    expect(message.length).toBeLessThan(400);
+    expect(message).toContain("seo.title: is too long.");
   });
 
   it("still reads model-binding and item-prefixed paths", () => {
