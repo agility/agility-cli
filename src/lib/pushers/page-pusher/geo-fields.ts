@@ -124,9 +124,11 @@ export function getGeoValidationError(error: any): GeoValidationError | undefine
  * "$[3].geo.schemaType"); a single-item save has no prefix.
  * Returns the validation errors per payload index, or undefined when the error isn't a GEO 400.
  *
- * When the message names no index for a multi-item request, every item is attributed the whole
+ * Item prefixes count only at the start of the message or after whitespace. When the message has
+ * none (a single-item save, or an unprefixed multi-item error), every item is attributed the whole
  * error: the caller then leaves the named properties out of every item that carries them, which
- * only ever keeps the target's values.
+ * only ever keeps the target's values. When it has prefixes but none names an item that was sent,
+ * nothing is guessed: undefined, and the batch fails as it did before the retry existed.
  */
 export function getItemGeoValidationErrors(error: any, itemCount: number): Map<number, GeoValidationError> | undefined {
   const overall = getGeoValidationError(error);
@@ -136,7 +138,9 @@ export function getItemGeoValidationErrors(error: any, itemCount: number): Map<n
   let namesAnIndex = false;
   // Split where an item prefix starts, found in the masked text, and cut the raw text there.
   const masked = maskEchoedValues(overall.message);
-  const starts = Array.from(masked.matchAll(/(?:items|\$)\[\d+\]\./g), (m) => m.index!);
+  // A real prefix starts the message or follows whitespace, as the API joins its errors; a nested
+  // JSON-LD path ("mainEntity.items[2].name") or quoted text ("'items[3]…") is not a prefix.
+  const starts = Array.from(masked.matchAll(/(?<=^|\s)(?:items|\$)\[\d+\]\./g), (m) => m.index!);
   const bounds = [0, ...starts.filter((i) => i > 0), masked.length];
   for (let b = 0; b < bounds.length - 1; b++) {
     const maskedSegment = masked.slice(bounds[b], bounds[b + 1]);
@@ -213,8 +217,8 @@ export function withoutGeoFields<T extends Record<string, any>>(payload: T, stri
 /** The warning text recorded for a page or content item whose GEO data was not copied. */
 export function geoNotCopiedMessage(validation: GeoValidationError): string {
   const what = validation.structuredDataOnly ? "invalid structured data" : "invalid GEO fields";
-  // The API can echo a long user value back: shorten each echo on its own (by code point), so
-  // the reason for every property left out still shows; then cap the whole line, on one line.
+  // The API can echo a long user value back: shorten each echo on its own (by code point), then
+  // cap the whole line (a very long merged notice may lose its last reasons), on one line.
   const shortened = Array.from(
     validation.message
       .replace(ECHOED_VALUE, (echo) => {

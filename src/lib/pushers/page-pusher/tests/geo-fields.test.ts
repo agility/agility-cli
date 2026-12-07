@@ -242,6 +242,21 @@ describe("getItemGeoValidationErrors (PROD-2729, content items)", () => {
     expect(Array.from(echoed.entries()).map(([i, v]) => [i, v.strip])).toEqual([[0, ["geo"]]]);
   });
 
+  it("doesn't read a nested JSON-LD path or quoted text as an item prefix (single-item save)", () => {
+    const nested = getItemGeoValidationErrors(
+      sdkError(400, { exceptionMessage: "geo.structuredData.mainEntity.items[2].name: is required." }),
+      1
+    )!;
+    expect(Array.from(nested.entries()).map(([i, v]) => [i, v.strip, v.structuredDataOnly])).toEqual([
+      [0, ["geo"], true],
+    ]);
+    const quoted = getItemGeoValidationErrors(
+      sdkError(400, { exceptionMessage: "geo.structuredData: unknown @type 'items[3].Thing'." }),
+      1
+    )!;
+    expect(Array.from(quoted.keys())).toEqual([0]);
+  });
+
   it("keeps a notice to one line, shortening each long echo so every reason still shows", () => {
     const long = "x".repeat(2000);
     const message = geoNotCopiedMessage({
