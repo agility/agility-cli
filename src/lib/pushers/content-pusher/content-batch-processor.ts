@@ -22,6 +22,16 @@ import { stripContentReferences } from "./util/strip-content-references";
 import { Logs } from "core/logs";
 import { state, getFailedContent } from "core/state";
 import { failedAssets } from "lib/assets/failed-assets";
+import { FailureDetail } from "types/sourceData";
+import {
+  GEO_NOT_COPIED_CODE,
+  GEO_SEO_KEYS,
+  GeoValidationError,
+  geoNotCopiedMessage,
+  getItemGeoValidationErrors,
+  mergeGeoValidations,
+  withoutGeoFields,
+} from "../page-pusher/geo-fields";
 
 /**
  * PROD-2542: one source item and the payload built from it. Prepared items travel as pairs so the
@@ -157,6 +167,7 @@ export class ContentBatchProcessor {
     let totalSkippedCount = 0;
     const allSuccessfulItems: BatchSuccessItem[] = [];
     const allFailedItems: BatchFailedItem[] = [];
+    const allWarnings: FailureDetail[] = [];
     const startTime = Date.now();
 
     for (let i = 0; i < contentBatches.length; i++) {
@@ -206,16 +217,42 @@ export class ContentBatchProcessor {
           continue;
         }
         // Both lists derive from the same paired array, so index i of one is index i of the other.
-        const contentPayloads = prepared.map((p) => p.payload);
+        let contentPayloads = prepared.map((p) => p.payload);
         const includedItems = prepared.map((p) => p.source);
 
         // Execute bulk upload using saveContentItems API with returnBatchID flag
-        const batchIDResult = await this.config.apiClient.contentMethods.saveContentItems(
-          contentPayloads,
-          this.config.targetGuid,
-          this.config.locale,
-          true // returnBatchID flag
-        );
+        const saveBatch = (payloads: any[]) =>
+          this.config.apiClient.contentMethods.saveContentItems(
+            payloads,
+            this.config.targetGuid,
+            this.config.locale,
+            true // returnBatchID flag
+          );
+
+        let batchIDResult: any;
+        // PROD-2729: the Management API validates every item's GEO data before queueing and
+        // rejects the WHOLE request with one 400 naming "items[i].geo.…". One bad JSON-LD block
+        // must not fail a batch of up to 100 items, so save again with the offending GEO
+        // properties left out of the named items (deleted, never nulled: the target keeps its
+        // own values). ASP.NET model binding stops at the first bad value, so each 400 may name
+        // only one item: keep going while every round leaves something out, with a cap.
+        const geoRejected = new Map<number, GeoValidationError>();
+        const maxGeoRounds = prepared.length * (1 + GEO_SEO_KEYS.length);
+        for (let round = 0; ; round++) {
+          try {
+            batchIDResult = await saveBatch(contentPayloads);
+            break;
+          } catch (saveError: any) {
+            const retry = round < maxGeoRounds ? this.withoutRejectedGeo(saveError, prepared) : undefined;
+            if (!retry) throw saveError;
+            contentPayloads = retry.payloads;
+            prepared.forEach((p, idx) => (p.payload = contentPayloads[idx]));
+            retry.changed.forEach((validation, idx) => {
+              const earlier = geoRejected.get(idx);
+              geoRejected.set(idx, earlier ? mergeGeoValidations(earlier, validation) : validation);
+            });
+          }
+        }
 
         // Extract batch ID from array response
         const batchID = Array.isArray(batchIDResult) ? batchIDResult[0] : batchIDResult;
@@ -281,6 +318,26 @@ export class ContentBatchProcessor {
         totalFailureCount += batchResult.failureCount;
         allSuccessfulItems.push(...batchResult.successfulItems);
         allFailedItems.push(...batchResult.failedItems);
+
+        // PROD-2729: a "GEO not copied" notice only for items that were saved; an item that then
+        // failed in the batch is reported as a failure alone.
+        // By position in what was sent: the same contentID can appear twice in a batch.
+        const savedIndexes = new Set(successfulItems.map((item) => item.index));
+        geoRejected.forEach((validation, idx) => {
+          const source = prepared[idx]?.source;
+          if (!savedIndexes.has(idx)) return;
+          const warning: FailureDetail = {
+            name: source?.properties?.referenceName || `Content ${source?.contentID}`,
+            error: geoNotCopiedMessage(validation),
+            type: "content",
+            contentID: source?.contentID,
+            guid: this.config.sourceGuid,
+            locale: this.config.locale,
+            code: GEO_NOT_COPIED_CODE,
+          };
+          allWarnings.push(warning);
+          console.warn(ansiColors.yellow(`⚠️ ${warning.name} (content ${warning.contentID}): ${warning.error}`));
+        });
         resultsCounted = true;
 
         // Update ID mappings for successful uploads
@@ -357,7 +414,33 @@ export class ContentBatchProcessor {
       successfulItems: allSuccessfulItems,
       failedItems: allFailedItems,
       publishableIds: publishableItems.map((item) => item.newContentId),
+      warnings: allWarnings.length > 0 ? allWarnings : undefined,
     };
+  }
+
+  /**
+   * PROD-2729: if `error` is the Management API's 400 rejecting GEO data in a batch save, the
+   * payloads to send again (offending GEO properties deleted from the items it names) and one
+   * `geoNotCopied` warning per item that changed. Undefined when the error isn't a GEO 400, or when
+   * no payload carries the named properties (a retry would fail the same way).
+   */
+  private withoutRejectedGeo(
+    error: any,
+    prepared: PreparedContentPayload[]
+  ): { payloads: any[]; changed: Map<number, GeoValidationError> } | undefined {
+    const byIndex = getItemGeoValidationErrors(error, prepared.length);
+    if (!byIndex) return undefined;
+
+    const changed = new Map<number, GeoValidationError>();
+    const payloads = prepared.map((p, idx) => {
+      const validation = byIndex.get(idx);
+      if (!validation) return p.payload;
+      const stripped = withoutGeoFields(p.payload, validation.strip);
+      if (JSON.stringify(stripped) === JSON.stringify(p.payload)) return p.payload;
+      changed.set(idx, validation);
+      return stripped;
+    });
+    return changed.size > 0 ? { payloads, changed } : undefined;
   }
 
   /**
@@ -684,6 +767,10 @@ export class ContentBatchProcessor {
           const defaultScripts = { top: null, bottom: null };
 
           // STEP 8: Create payload using EXACT original logic
+          // PROD-2729: the spread carries the item's `geo` (dynamic page list items) and any GEO
+          // `seo` keys (title, canonicalUrl, robots, ogImage) through as pulled. `defaultSeo` only
+          // fills the five older keys when `seo` is null, and nothing here may set `geo` (or a GEO
+          // key) to null: on save an omitted property keeps the target's value, null clears it.
           const payload = {
             ...contentItem, // Start with original content item
             contentID: existingContentID,

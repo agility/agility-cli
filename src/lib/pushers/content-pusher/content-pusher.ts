@@ -1,5 +1,6 @@
 // Removed finder imports - using mapper directly
 import ansiColors from "ansi-colors";
+import { FailureDetail } from "types/sourceData";
 // Removed ContentBatchProcessor import - individual pusher only handles individual processing
 import { getLoggerForGuid, state, registerFailedContent } from "core/state";
 import { ContentItemMapper } from "lib/mappers/content-item-mapper";
@@ -138,6 +139,8 @@ export async function pushContent(
     model?: string;
     fields?: string[];
   }> = [];
+  // PROD-2729: non-blocking notices (an item's GEO data left out of the save).
+  const allWarningDetails: FailureDetail[] = [];
 
   // PROD-2542: items the filter rejected client-side (missing required field on the target model).
   // Register each in the failed-content registry right away, so the next pass's parents and the
@@ -183,6 +186,14 @@ export async function pushContent(
     totalFailed += result.failureCount;
     totalSkipped += result.skippedCount;
     allPublishableIds.push(...result.publishableIds.filter((id) => !heldBackTargetIds.has(id)));
+    // PROD-2729: an item in a reference cycle is saved twice (stub, then in full), so the same
+    // GEO notice can come back from both passes; keep one.
+    for (const warning of result.warnings || []) {
+      const duplicate = allWarningDetails.some(
+        (w) => w.contentID === warning.contentID && w.code === warning.code && w.locale === warning.locale
+      );
+      if (!duplicate) allWarningDetails.push(warning);
+    }
     for (const item of result.failedItems || []) {
       const name = item.originalContent?.properties?.referenceName || "Unknown";
       const contentID = item.originalContent?.contentID;
@@ -318,6 +329,7 @@ export async function pushContent(
       skipped: totalSkipped,
       publishableIds: allPublishableIds,
       failureDetails: allFailureDetails,
+      warningDetails: allWarningDetails,
     };
   } catch (batchError: any) {
     console.error(ansiColors.red(`❌ Batch processing failed: ${batchError.message}`));
@@ -328,6 +340,7 @@ export async function pushContent(
       skipped: totalSkipped,
       publishableIds: allPublishableIds,
       failureDetails: [...allFailureDetails, { name: "Batch processing", error: batchError.message }],
+      warningDetails: allWarningDetails,
     };
   }
 }

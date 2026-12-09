@@ -259,6 +259,33 @@ describe("pushContent — reference cycles (PROD-3076)", () => {
     expect(result.publishableIds).toEqual([1001, 1002]);
   });
 
+  it("PROD-2729: reports a member's GEO notice once, though both passes return it", async () => {
+    const { a, b } = cycle();
+    classify(a, b);
+    const geoWarning = {
+      name: "ref-1",
+      error: "GEO not copied",
+      type: "content",
+      contentID: 1,
+      locale: "en-us",
+      code: "geoNotCopied",
+    };
+    mockProcessBatches.mockImplementation(async (items: any[]) => ({
+      successCount: items.length,
+      failureCount: 0,
+      skippedCount: 0,
+      successfulItems: items.map((i) => ({ originalContent: i, newItem: {}, newContentId: i.contentID + 1000 })),
+      failedItems: [],
+      publishableIds: items.map((i) => i.contentID + 1000),
+      warnings: [{ ...geoWarning }],
+    }));
+
+    const result = await pushContent([a, b], [], "en-us");
+
+    expect(mockProcessBatches).toHaveBeenCalledTimes(2);
+    expect(result.warningDetails).toEqual([geoWarning]);
+  });
+
   it("reports a failed second pass and makes the next sync push the item again", async () => {
     const { a, b } = cycle();
     classify(a, b);
