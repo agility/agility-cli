@@ -1,8 +1,8 @@
 /**
  * Outcomes and exit codes for the API commands (`manage`, `fetch`).
  *
- * This contract covers only those commands. pull, push, sync, reverse-sync, verify and workflows
- * keep their own exit codes.
+ * sync, push and reverse-sync use the same codes since PROD-3590 (0, 1, 2, 3 for preflight
+ * conflicts, 4), and pull uses 0, 1, 2 and 4. verify and workflows keep their own exit codes.
  */
 
 export type Status = "ok" | "error" | "usage" | "conflict" | "auth" | "not_found" | "refused";

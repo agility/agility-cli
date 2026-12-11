@@ -22,6 +22,8 @@ import { Pushers, PushResults } from "../lib/pushers/orchestrate-pushers";
 import { Pull } from "./pull";
 import { preflightReport } from "../lib/preflight/preflight-report";
 import { buildJsonSummary, writeJsonSummary, JsonSummaryDetail, JsonSummaryPhase } from "./json-summary";
+import { emitRunEnd } from "./events";
+import { EXIT_CODES } from "../api-runtime/outcome";
 import type { FailureDetail } from "../types/sourceData";
 import { foreignCdnReport } from "../lib/content/foreign-cdn-report";
 import { keptTargetChanges } from "../lib/pushers/kept-target-changes";
@@ -440,7 +442,9 @@ export class Push {
         }
         preflightReport.print();
         if (preflightReport.hasConflicts()) {
-          process.exitCode = 1;
+          // PROD-3590: its own code (3, as `manage` uses for a conflict), so a runner can tell
+          // "the plan has conflicts" from "the sync failed".
+          process.exitCode = EXIT_CODES.conflict;
         }
       }
 
@@ -524,6 +528,25 @@ export class Push {
     elapsedMs: number;
     logFiles: string[];
   }): void {
+    // Progress events (--events): the run's last line, written whether or not --jsonSummary is set.
+    const totals = input.phases.reduce(
+      (t, p) => ({
+        successful: t.successful + p.successful,
+        failed: t.failed + p.failed,
+        skipped: t.skipped + p.skipped,
+      }),
+      { successful: 0, failed: 0, skipped: 0 }
+    );
+    emitRunEnd({
+      success: input.success,
+      exitCode: input.exitCode,
+      totals,
+      failures: input.failures.length,
+      warnings: input.warnings.length,
+      operationErrors: input.operationErrors.map((e) => e.error),
+      elapsedMs: input.elapsedMs,
+    });
+
     const outputPath = state.jsonSummary;
     if (!outputPath) return;
 

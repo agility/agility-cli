@@ -629,6 +629,18 @@ export class Auth {
       console.log(ansiColors.yellow("No token found in keychain. Starting auth flow..."));
     }
 
+    // PROD-3590: a headless run has nobody to finish a browser sign-in, so waiting for one only
+    // hangs it (a hosted runner until its time limit). Fail now and say what works instead.
+    if (state.headless) {
+      console.log(
+        ansiColors.red(
+          "❌ No valid login, and a headless run can't sign in through a browser. " +
+            "Pass --token or set AGILITY_TOKEN (a Personal Access Token), or run `agility login` first."
+        )
+      );
+      return false;
+    }
+
     const cliCode = await this.authorize();
     logReplace("\rWaiting for authentication in your browser...");
 

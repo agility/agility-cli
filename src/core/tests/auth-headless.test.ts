@@ -1,0 +1,40 @@
+/**
+ * PROD-3590: a headless run with no usable login must fail fast, not open a browser and wait.
+ * A hosted runner has nobody to finish the sign-in, so waiting only hangs it until its time limit.
+ */
+jest.mock("keytar", () => ({ getPassword: jest.fn().mockResolvedValue(null), setPassword: jest.fn() }), {
+  virtual: true,
+});
+jest.mock("open", () => jest.fn());
+
+import { Auth } from "../auth";
+import { resetState, setState } from "../state";
+
+const open = require("open") as jest.Mock;
+
+beforeEach(() => {
+  resetState();
+  jest.spyOn(console, "log").mockImplementation(() => {});
+  jest.spyOn(console, "warn").mockImplementation(() => {});
+  open.mockClear();
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+describe("Auth.checkAuthorization, headless with no login", () => {
+  it("returns false without opening a browser", async () => {
+    setState({ headless: true } as any);
+    const auth = new Auth();
+    const authorize = jest.spyOn(auth, "authorize");
+    await expect(auth.checkAuthorization()).resolves.toBe(false);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("says what works instead", async () => {
+    setState({ headless: true } as any);
+    await new Auth().checkAuthorization();
+    const said = (console.log as jest.Mock).mock.calls.flat().join("\n");
+    expect(said).toMatch(/--token or set AGILITY_TOKEN/);
+  });
+});

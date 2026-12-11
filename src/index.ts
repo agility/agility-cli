@@ -38,7 +38,9 @@ import { runVerifyCommand } from "./core/verify";
 import { WorkflowOperation } from "./lib/workflows";
 
 import { initializeLogger, getLogger, finalizeLogger } from "./core/state";
-import { emitAbortSummary } from "./core/json-summary";
+import { emitAbortSummary, resolveCliVersion } from "./core/json-summary";
+import { emitRunEnd, emitRunStart, initEvents } from "./core/events";
+import { EXIT_CODES } from "./api-runtime/outcome";
 import { registerManageCommand } from "./manage/command";
 
 let auth: Auth;
@@ -162,15 +164,20 @@ yargs.command({
     state.isPull = true;
 
     auth = new Auth();
-    const isAuthorized = await auth.init();
+    // PROD-3590: a pull that can't authenticate or can't run as asked exits non-zero (4 and 2, as
+    // sync does), instead of returning and exiting 0 with nothing pulled.
+    const isAuthorized = await auth.init().catch((error: any) => {
+      console.log(colors.red(`\n❌ ${error?.message || error}`));
+      return false;
+    });
     if (!isAuthorized) {
-      return;
+      process.exit(EXIT_CODES.auth);
     }
 
     // Validate pull command requirements
     const isValidCommand = await auth.validateCommand("pull");
     if (!isValidCommand) {
-      return;
+      process.exit(EXIT_CODES.usage);
     }
 
     const pull = new Pull();
@@ -265,13 +272,40 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
 
   setState(argv);
 
+  const runStartedAt = new Date();
+
+  // PROD-3590: progress events for a hosted runner or UI. The file is started before anything can
+  // fail, so a reader always gets run-start and, unless the process is killed, run-end.
+  initEvents(state.events);
+  emitRunStart({
+    command: mode,
+    source: state.sourceGuid,
+    target: state.targetGuid,
+    cliVersion: resolveCliVersion(),
+    options: {
+      preflight: state.preflight === true,
+      overwrite: state.overwrite === true,
+      syncDeletes: state.syncDeletes === true,
+      elements: state.elements,
+      locales: state.locale,
+    },
+  });
+
+  // An abort with zero work done: write the summary and the last event, then exit with its own code
+  // (2 = the request can't run as given, 4 = authentication). PROD-2310: never exit 0 here.
+  const abort = (exitCode: number, reason: string): never => {
+    emitAbortSummary(state, reason, runStartedAt, exitCode);
+    emitRunEnd({ success: false, exitCode, operationErrors: [reason], elapsedMs: Date.now() - runStartedAt.getTime() });
+    process.exit(exitCode);
+  };
+
   // mark whether this invocation is a sync, a reverse sync, or a push
   if (mode === "reverse-sync") {
     try {
       enableReverseSync();
     } catch (error: any) {
       console.log(colors.red(`\n❌ ${error.message}`));
-      process.exit(1);
+      abort(EXIT_CODES.usage, error.message);
     }
   } else if (mode === "sync") {
     state.isSync = true;
@@ -279,26 +313,26 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
     state.isPush = true;
   }
 
-  const runStartedAt = new Date();
-
   auth = new Auth();
-  const isAuthorized = await auth.init();
+  let isAuthorized = false;
+  try {
+    isAuthorized = await auth.init();
+  } catch (error: any) {
+    // The browser sign-in times out by throwing; that's an auth failure too, not a crash.
+    console.log(colors.red(`\n❌ ${error?.message || error}`));
+  }
   if (!isAuthorized) {
-    // PROD-2310, same class as the precondition abort below: failing to authenticate is
-    // an abort with zero work done, not a successful no-op. Returning here exited 0, so a
-    // CI job with expired or wrong credentials went green having synced nothing.
-    emitAbortSummary(state, "Authentication failed — could not resolve API keys for the requested instances.", runStartedAt);
-    process.exit(1);
+    abort(
+      EXIT_CODES.auth,
+      "Authentication failed — not logged in, the token was refused, or no access to one of the instances."
+    );
   }
 
   // Validate sync command requirements
   const isValidCommand = await auth.validateCommand("push");
   if (!isValidCommand) {
-    // PROD-2310: a failed precondition (e.g. a requested locale missing on the target)
-    // is an abort with zero work done — it must exit non-zero so CI can detect it,
-    // instead of returning silently with exit code 0.
-    emitAbortSummary(state, "Command validation failed — a precondition for this sync was not met.", runStartedAt);
-    process.exit(1);
+    // A failed precondition (e.g. a requested locale missing on the target).
+    abort(EXIT_CODES.usage, "Command validation failed — a precondition for this sync was not met.");
   }
 
   const push = new Push();

@@ -184,6 +184,40 @@ agility sync --sourceGuid="abc123" --targetGuid="def456" --autoPublish=content
 agility sync --sourceGuid="abc123" --targetGuid="def456" --autoPublish=pages
 ```
 
+#### Exit codes
+
+`sync`, `push` and `reverse-sync` use the same codes as [`manage`](#exit-codes-1), so a script or runner can tell why a run stopped. `pull` uses `0`, `1`, `2` and `4`.
+
+| Code | Status     | When                                                                                         |
+| ---- | ---------- | -------------------------------------------------------------------------------------------- |
+| `0`  | `ok`       | The sync finished with no failed items                                                       |
+| `1`  | `error`    | Items failed, or the run stopped partway                                                     |
+| `2`  | `usage`    | The run can't start as asked: a missing GUID, or a requested locale the target doesn't have  |
+| `3`  | `conflict` | `--preflight` found conflicts. Nothing was written                                           |
+| `4`  | `auth`     | Not logged in, the token was refused, or no access to one of the instances                   |
+
+With `--headless` and no usable login, the CLI stops with code `4` instead of opening a browser sign-in, which nobody could finish. Pass `--token` or set `AGILITY_TOKEN`.
+
+#### Progress events
+
+`--events <path>` writes the run's progress to a file while it runs, one JSON object per line, so a runner or UI can show a live run by reading the file as it grows. `--jsonSummary` is still the full report at the end.
+
+```bash
+agility sync --sourceGuid="abc123" --targetGuid="def456" --headless --events run/events.ndjson --jsonSummary run/summary.json
+```
+
+```json
+{"v":1,"seq":1,"t":"2026-12-11T19:05:48.229Z","type":"run-start","command":"sync","source":"abc123","target":"def456","cliVersion":"2.0.0"}
+{"v":1,"seq":4,"t":"2026-12-11T19:05:55.102Z","type":"step-start","step":"pushModels","description":"Push content models and field definitions"}
+{"v":1,"seq":5,"t":"2026-12-11T19:05:57.311Z","type":"step-end","step":"pushModels","description":"Push content models and field definitions","status":"success","successful":8,"failed":0,"skipped":1,"elapsedMs":2209}
+{"v":1,"seq":21,"t":"2026-12-11T19:06:52.493Z","type":"run-end","success":true,"exitCode":0,"exitReason":"ok","totals":{"successful":77,"failed":0,"skipped":25}}
+```
+
+- Every line has `v` (the format version), `seq`, `t` and `type`: `run-start`, `step-start`, `step-end` or `run-end`.
+- Steps are the pull, then each push step (per locale for content and pages), then page order, deletes and list order. A step that didn't run has a `step-end` with status `notRun` and no `step-start`.
+- `run-end` is the last line whenever the CLI gets to report. If the process ends without one, it was killed.
+- The file is started fresh on each run. Writing it never fails the run.
+
 ### Manage Command
 
 Call the Management API from the command line, one operation at a time. `agility manage` has a command for every method of the [Management SDK](https://www.npmjs.com/package/@agility/management-sdk): reads, writes and deletes on content, pages, templates, models, containers, assets, galleries, batches, users, webhooks, URL redirections and the instance. It's built for scripts and agents as well as people: the output is plain JSON, and each kind of failure has its own exit code.
@@ -242,7 +276,7 @@ Operations on several items also carry `items`, one entry per item. Everything t
 
 #### Exit codes
 
-`manage` exits with these codes, with or without `--json`. The other commands keep their own exit codes.
+`manage` exits with these codes, with or without `--json`. `sync`, `push` and `reverse-sync` use the same codes ([Sync exit codes](#exit-codes)); `verify` keeps its own.
 
 | Code | Status      | When                                                                          |
 | ---- | ----------- | ----------------------------------------------------------------------------- |

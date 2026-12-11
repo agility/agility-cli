@@ -18,6 +18,7 @@ describe("systemArgs – required keys exist", () => {
     "overwrite",
     "autoPublish",
     "jsonSummary",
+    "events",
   ];
 
   it.each(expectedKeys)('has key "%s"', (key) => {

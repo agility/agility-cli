@@ -420,6 +420,22 @@ describe("setState — jsonSummary", () => {
   });
 });
 
+// ─── --events reaches state (PROD-3590) ──────────────────────────────────────
+
+describe("setState — events", () => {
+  it("defaults to empty (disabled)", () => {
+    resetState();
+    expect(state.events).toBe("");
+  });
+
+  it("takes the path from argv and is cleared by resetState", () => {
+    setState({ events: "run/events.ndjson" } as any);
+    expect(state.events).toBe("run/events.ndjson");
+    resetState();
+    expect(state.events).toBe("");
+  });
+});
+
 // ─── selective page sync (PROD-2546) ─────────────────────────────────────
 
 describe("setState — --pages", () => {

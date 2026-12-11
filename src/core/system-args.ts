@@ -129,6 +129,15 @@ export const systemArgs = {
     default: "",
   },
 
+  // Progress events for a hosted runner or a UI (PROD-3590)
+  events: {
+    describe:
+      "(sync/push only) Append progress events to this path as JSON lines while the run goes: run-start, step-start, step-end (with counts) and run-end (with the exit code). For a runner or UI that shows a live run; tail the file. Parent directories are created, and a write failure warns rather than failing the run.",
+    demandOption: false,
+    type: "string" as const,
+    default: "",
+  },
+
   // Instance identification args
   sourceGuid: {
     describe:
@@ -306,4 +315,5 @@ export interface SystemArgs {
   contentIDs?: string; // Explicit content IDs (bypasses mappings)
   pageIDs?: string; // Explicit page IDs (bypasses mappings)
   jsonSummary?: string; // Path to write the machine-readable run summary to
+  events?: string; // Path to append progress events (JSON lines) to
 }
