@@ -39,7 +39,7 @@ import { WorkflowOperation } from "./lib/workflows";
 
 import { initializeLogger, getLogger, finalizeLogger } from "./core/state";
 import { emitAbortSummary, resolveCliVersion } from "./core/json-summary";
-import { emitRunEnd, emitRunStart, initEvents } from "./core/events";
+import { emitRunEnd, emitRunStart, initEvents, runEnded } from "./core/events";
 import { EXIT_CODES } from "./api-runtime/outcome";
 import { registerManageCommand } from "./manage/command";
 
@@ -171,7 +171,7 @@ yargs.command({
       return false;
     });
     if (!isAuthorized) {
-      process.exit(EXIT_CODES.auth);
+      process.exit(auth.failure === "usage" ? EXIT_CODES.usage : EXIT_CODES.auth);
     }
 
     // Validate pull command requirements
@@ -277,19 +277,22 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
   // PROD-3590: progress events for a hosted runner or UI. The file is started before anything can
   // fail, so a reader always gets run-start and, unless the process is killed, run-end.
   initEvents(state.events);
-  emitRunStart({
-    command: mode,
-    source: state.sourceGuid,
-    target: state.targetGuid,
-    cliVersion: resolveCliVersion(),
-    options: {
-      preflight: state.preflight === true,
-      overwrite: state.overwrite === true,
-      syncDeletes: state.syncDeletes === true,
-      elements: state.elements,
-      locales: state.locale,
-    },
-  });
+  // run-start names the direction the run really writes in, so for reverse-sync it's emitted after
+  // enableReverseSync() swaps the pair (below). An abort before that still gets a run-end.
+  const startEvent = () =>
+    emitRunStart({
+      command: mode,
+      source: state.sourceGuid,
+      target: state.targetGuid,
+      cliVersion: resolveCliVersion(),
+      options: {
+        preflight: state.preflight === true,
+        overwrite: state.overwrite === true,
+        syncDeletes: state.syncDeletes === true,
+        elements: state.elements,
+        locales: state.locale,
+      },
+    });
 
   // An abort with zero work done: write the summary and the last event, then exit with its own code
   // (2 = the request can't run as given, 4 = authentication). PROD-2310: never exit 0 here.
@@ -312,6 +315,7 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
   } else {
     state.isPush = true;
   }
+  startEvent();
 
   auth = new Auth();
   let isAuthorized = false;
@@ -322,6 +326,12 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
     console.log(colors.red(`\n❌ ${error?.message || error}`));
   }
   if (!isAuthorized) {
+    if (auth.failure === "usage") {
+      abort(
+        EXIT_CODES.usage,
+        "The sync can't run as asked — see the message above (for example, a requested locale the target doesn't have)."
+      );
+    }
     abort(
       EXIT_CODES.auth,
       "Authentication failed — not logged in, the token was refused, or no access to one of the instances."
@@ -341,12 +351,17 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
     // { success }, so a sync with failed items or failed auto-publish still exited 0.
     const result = await push.pushInstances();
     if (!result.success) {
-      process.exit(1);
+      // PROD-3590: keep a code pushInstances already set and reported (3 for preflight conflicts),
+      // so the process exit matches the summary and the run-end event.
+      process.exit(typeof process.exitCode === "number" && process.exitCode !== 0 ? process.exitCode : 1);
     }
-  } catch (error) {
+  } catch (error: any) {
     // PROD-2310: a hard-stop abort (e.g. model-validation failure) throws out of
     // pushInstances. The error is already logged inside pushInstances; exit non-zero
     // here rather than relying on unhandled-rejection behavior for the exit code.
+    // PROD-3590: a throw before pushInstances reached its own reporting (a failed pull, a missing
+    // GUID) has written no summary or run-end yet, so write them here.
+    if (!runEnded()) abort(EXIT_CODES.error, error?.message || String(error));
     process.exit(1);
   }
 }

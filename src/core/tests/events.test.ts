@@ -10,6 +10,7 @@ import {
   eventsEnabled,
   exitReasonOf,
   initEvents,
+  runEnded,
 } from "../events";
 
 const read = (file: string) =>
@@ -90,6 +91,16 @@ describe("progress events (--events, PROD-3590)", () => {
     expect(eventsEnabled()).toBe(false);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it("remembers that run-end was written, until the next run starts", () => {
+    const file = path.join(dir, "events.ndjson");
+    initEvents(file);
+    expect(runEnded()).toBe(false);
+    emitRunEnd({ success: false, exitCode: 1 });
+    expect(runEnded()).toBe(true);
+    initEvents(file);
+    expect(runEnded()).toBe(false);
   });
 
   it("names exit codes as manage does", () => {

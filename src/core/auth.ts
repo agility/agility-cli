@@ -346,7 +346,15 @@ export class Auth {
    * Complete initialization: .env priming + validation + authentication + setup
    * Handles everything needed to get the CLI ready for operation
    */
+  /**
+   * Why the last init() returned false (PROD-3590): "auth" (not logged in, token refused, no access)
+   * or "usage" (it can't run as asked, such as a requested locale the target lacks). Callers map it
+   * to exit code 4 or 2.
+   */
+  failure: "auth" | "usage" = "auth";
+
   async init(): Promise<boolean> {
+    this.failure = "auth";
     // Step 1: Authenticate (PAT or Auth0)
     const hasPAT = await this.hasPersonalAccessToken();
     if (hasPAT) {
@@ -473,6 +481,7 @@ export class Auth {
                 `⚠️  Target instance ${state.targetGuid}: Missing ${validationScope} locales ${missingLocales.join(", ")} (available: ${targetLocales.join(", ")})`
               )
             );
+            this.failure = "usage"; // PROD-3590: a precondition, not an auth failure
             return false; // Cannot proceed with missing locales
           }
         }
@@ -527,6 +536,7 @@ export class Auth {
           // No explicit locales and auto-detect failed — can't safely assume en-us
           console.log(ansiColors.red(`Error: Could not detect available locales and no --locales flag was provided.`));
           console.log(ansiColors.red(`Please specify locales explicitly with --locales (e.g., --locales en-us)\n`));
+          this.failure = "usage";
           return false;
         }
       }

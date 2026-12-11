@@ -38,3 +38,9 @@ describe("Auth.checkAuthorization, headless with no login", () => {
     expect(said).toMatch(/--token or set AGILITY_TOKEN/);
   });
 });
+
+describe("Auth.failure (PROD-3590)", () => {
+  it("defaults to auth, so an unexplained init() failure maps to exit 4", () => {
+    expect(new Auth().failure).toBe("auth");
+  });
+});

@@ -29,11 +29,13 @@ export type RunEventType = "run-start" | "step-start" | "step-end" | "run-end";
 let target: string | null = null;
 let seq = 0;
 let warned = false;
+let ended = false;
 
 /** Start a new event file at `filePath` (truncating it), or turn events off when it is empty. */
 export function initEvents(filePath?: string): void {
   seq = 0;
   warned = false;
+  ended = false;
   target = filePath ? path.resolve(filePath) : null;
   if (!target) return;
   try {
@@ -125,5 +127,11 @@ export function emitRunEnd(data: {
   operationErrors?: string[];
   elapsedMs?: number;
 }): void {
+  ended = true;
   emitEvent("run-end", { ...data, exitReason: exitReasonOf(data.exitCode) });
+}
+
+/** Whether this run has written its run-end, so a last-resort handler doesn't write a second. */
+export function runEnded(): boolean {
+  return ended;
 }
