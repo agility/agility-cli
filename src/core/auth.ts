@@ -26,7 +26,11 @@ import { httpStatusOf } from "../api-runtime/outcome";
  * getPreviewKey/getFetchKey throw plain Errors that carry the status only in the message.
  */
 export function keyFailureOf(errors: unknown[]): "auth" | "usage" | "error" {
-  const statuses = errors.map((e: any) => httpStatusOf(e) ?? Number(/HTTP (\d{3})/.exec(String(e?.message))?.[1]));
+  // Messages read "HTTP 401: …" (getPreviewKey, getFetchKey) or "HTTP error! status: 401" (getUser).
+  const statuses = errors.map(
+    (e: any) =>
+      httpStatusOf(e) ?? Number(/HTTP (\d{3})|status: (\d{3})/.exec(String(e?.message))?.slice(1).find(Boolean))
+  );
   if (statuses.some((s) => s === 401 || s === 403)) return "auth";
   if (statuses.length > 0 && statuses.every((s) => s === 404)) return "usage";
   return "error";
@@ -1049,6 +1053,9 @@ export class Auth {
         return { hasPermission: true, role: "Manager" };
       }
     } catch (err) {
+      // PROD-3590: only a refused login means "no permission". A 5xx or network error is rethrown, so
+      // the caller reports a failure worth retrying (exit 1) instead of an auth failure (exit 4).
+      if (keyFailureOf([err]) !== "auth") throw err;
       console.log(ansiColors.red(`Error checking user role: ${err}`));
       console.log(ansiColors.yellow(`You do not have the required permissions on the target instance ${guid}.`));
       return { hasPermission: false, role: null };

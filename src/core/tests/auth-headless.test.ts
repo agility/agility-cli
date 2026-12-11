@@ -59,3 +59,11 @@ describe("keyFailureOf (PROD-3590)", () => {
     expect(keyFailureOf([new Error("getaddrinfo ENOTFOUND")])).toBe("error");
   });
 });
+
+describe("keyFailureOf reads getUser's message too", () => {
+  const { keyFailureOf } = require("../auth");
+  it("finds the status in 'HTTP error! status: 401'", () => {
+    expect(keyFailureOf([new Error("instance authentication failed: HTTP error! status: 401")])).toBe("auth");
+    expect(keyFailureOf([new Error("HTTP error! status: 503")])).toBe("error");
+  });
+});

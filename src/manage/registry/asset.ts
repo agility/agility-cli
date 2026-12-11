@@ -68,6 +68,7 @@ export const gallery: Endpoint[] = [
     effect: "read",
     sdk: ["assetMethods.getGalleryByName"],
     args: [pos("name", "string", "Gallery name")],
-    call: (c, a) => c.assetMethods.getGalleryByName(a.guid, a.name),
+    // getGalleryByName concatenates the name into the query string as is.
+    call: (c, a) => c.assetMethods.getGalleryByName(a.guid, q(a.name)),
   },
 ];
