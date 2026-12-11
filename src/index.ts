@@ -100,6 +100,9 @@ yargs.command({
     }
 
     setState(argv);
+    // PROD-3590: login is the browser sign-in, so --headless (which makes runs fail fast instead of
+    // opening one) must not stop it.
+    state.headless = false;
     auth = new Auth();
     const isAuthorized = await auth.init();
     if (!isAuthorized) {
@@ -171,7 +174,7 @@ yargs.command({
       return false;
     });
     if (!isAuthorized) {
-      process.exit(auth.failure === "usage" ? EXIT_CODES.usage : EXIT_CODES.auth);
+      process.exit(EXIT_CODES[auth.failure]);
     }
 
     // Validate pull command requirements
@@ -191,10 +194,11 @@ yargs.command({
   aliases: ["sync"],
   describe: "Push your instance using the new 2-pass dependency system.",
   builder: {
-    // Override targetGuid to be required for push
+    // targetGuid is required, but not via yargs demandOption (PROD-3590): a missing one then goes
+    // through validateCommand("push"), which exits 2 with a summary and run-end like any other
+    // can't-start case, and AGILITY_TARGET_GUID from .env applies.
     targetGuid: {
       describe: "Provide the target instance GUID to push your instance to.",
-      demandOption: true,
       type: "string",
     },
 
@@ -331,6 +335,9 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
         EXIT_CODES.usage,
         "The sync can't run as asked — see the message above (for example, a requested locale the target doesn't have)."
       );
+    }
+    if (auth.failure === "error") {
+      abort(EXIT_CODES.error, "Could not read the instances' locales — see the message above.");
     }
     abort(
       EXIT_CODES.auth,

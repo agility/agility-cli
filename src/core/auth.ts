@@ -348,10 +348,10 @@ export class Auth {
    */
   /**
    * Why the last init() returned false (PROD-3590): "auth" (not logged in, token refused, no access)
-   * or "usage" (it can't run as asked, such as a requested locale the target lacks). Callers map it
-   * to exit code 4 or 2.
+   * "usage" (it can't run as asked, such as a requested locale the target lacks) or "error" (an
+   * API call failed). Callers map it to exit code 4, 2 or 1.
    */
-  failure: "auth" | "usage" = "auth";
+  failure: "auth" | "usage" | "error" = "auth";
 
   async init(): Promise<boolean> {
     this.failure = "auth";
@@ -536,7 +536,9 @@ export class Auth {
           // No explicit locales and auto-detect failed — can't safely assume en-us
           console.log(ansiColors.red(`Error: Could not detect available locales and no --locales flag was provided.`));
           console.log(ansiColors.red(`Please specify locales explicitly with --locales (e.g., --locales en-us)\n`));
-          this.failure = "usage";
+          // Reading the locales failed (possibly a transient API error), so this is neither the
+          // caller's mistake nor an auth failure.
+          this.failure = "error";
           return false;
         }
       }

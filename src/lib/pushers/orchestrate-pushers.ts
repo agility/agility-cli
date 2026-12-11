@@ -281,9 +281,8 @@ export class Pushers {
         );
       }
 
-      const { resolveContainerSyncScope, printContainerSyncScope } = await import(
-        "../containers/resolve-container-sync-scope"
-      );
+      const { resolveContainerSyncScope, printContainerSyncScope } =
+        await import("../containers/resolve-container-sync-scope");
       const containerScope = await resolveContainerSyncScope({
         sourceGuid,
         targetGuid,
@@ -319,9 +318,8 @@ export class Pushers {
       ...(elements.includes("Pages") ? (["pages"] as const) : []),
     ];
     if (readinessKinds.length > 0) {
-      const { checkSourceReadiness, readinessError, readinessWarnings, printReadinessIssues } = await import(
-        "./source-readiness"
-      );
+      const { checkSourceReadiness, readinessError, readinessWarnings, printReadinessIssues } =
+        await import("./source-readiness");
       const { readMappingsForGuidPair } = await import("../mappers/mapping-reader");
       const counts = [];
       for (const locale of locales) {
@@ -630,7 +628,17 @@ export class Pushers {
     const stepStartedAt = Date.now();
     emitStepStart(this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "success" }));
 
-    const pusherResult: PusherResult = await config.handler(sourceData, targetData, locale);
+    let pusherResult: PusherResult;
+    try {
+      pusherResult = await config.handler(sourceData, targetData, locale);
+    } catch (error) {
+      // Close the step in the events file before the throw, so a live view doesn't show it running.
+      emitStepEnd(
+        this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "error" }),
+        Date.now() - stepStartedAt
+      );
+      throw error;
+    }
 
     // Collect publishable IDs for workflow operations
     if (pusherResult.publishableIds && pusherResult.publishableIds.length > 0) {
