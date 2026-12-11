@@ -18,6 +18,19 @@ function getKeytar() {
   return _keytar;
 }
 import { exit } from "process";
+import { httpStatusOf } from "../api-runtime/outcome";
+
+/**
+ * Why reading the API keys failed (PROD-3590): 401/403 is auth, 404 a GUID that doesn't exist
+ * (usage), anything else, such as a 5xx or a network error, a failure worth retrying (error).
+ * getPreviewKey/getFetchKey throw plain Errors that carry the status only in the message.
+ */
+export function keyFailureOf(errors: unknown[]): "auth" | "usage" | "error" {
+  const statuses = errors.map((e: any) => httpStatusOf(e) ?? Number(/HTTP (\d{3})/.exec(String(e?.message))?.[1]));
+  if (statuses.some((s) => s === 401 || s === 403)) return "auth";
+  if (statuses.length > 0 && statuses.every((s) => s === 404)) return "usage";
+  return "error";
+}
 import ansiColors from "ansi-colors";
 import {
   TokenKeeper,
@@ -375,6 +388,7 @@ export class Auth {
     state.sourceApiKeys = null;
     state.targetApiKeys = null;
     const failedGuids: string[] = [];
+    const keyErrors: unknown[] = [];
 
     for (const [role, guid] of [
       ["source", state.sourceGuid],
@@ -392,12 +406,14 @@ export class Auth {
           }
         } catch (error) {
           failedGuids.push(guid);
+          keyErrors.push(error);
         }
       }
     }
 
     // If any GUIDs failed key retrieval, this is almost certainly an auth or GUID problem
     if (failedGuids.length > 0) {
+      this.failure = keyFailureOf(keyErrors);
       console.log(ansiColors.red(`\nError: Failed to retrieve API keys for one or more specified GUIDs.`));
       console.log(ansiColors.red(`This usually means either:`));
       console.log(ansiColors.red(`  1. Your authentication has expired — run 'agility login' to re-authenticate`));
@@ -1108,6 +1124,7 @@ export class Auth {
    * This should be called by each command after auth.init()
    */
   async validateCommand(commandType: "pull" | "sync" | "clean" | "interactive" | "push" | "verify"): Promise<boolean> {
+    this.failure = "usage";
     const missingFields: string[] = [];
 
     // Check command-specific requirements
@@ -1173,6 +1190,7 @@ export class Auth {
       missingFields.forEach((field) => {
         console.log(ansiColors.red(`   • ${field}`));
       });
+      this.failure = "usage";
       return false;
     }
 
@@ -1204,6 +1222,7 @@ export class Auth {
               `Could not retrieve the required API key (preview: ${state.preview}) for source instance ${state.sourceGuid}. Check API key configuration in Agility.`
             )
           );
+          this.failure = "usage";
           return false;
         }
       } else if (commandType === "verify") {
@@ -1233,11 +1252,15 @@ export class Auth {
               `Could not retrieve the required API key (preview: ${state.preview}) for instance ${state.sourceGuid}. Check API key configuration in Agility.`
             )
           );
+          this.failure = "usage";
           return false;
         }
       }
     } catch (error) {
       console.log(ansiColors.red(`Error during command validation: ${error.message}`));
+      // PROD-3590: exit with why it failed. "You do not have the required permissions" and "Could
+      // not retrieve user details … you have access" are access problems; otherwise use the status.
+      this.failure = /permissions|have access/i.test(String(error?.message)) ? "auth" : keyFailureOf([error]);
       return false;
     }
 

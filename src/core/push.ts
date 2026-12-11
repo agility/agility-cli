@@ -537,18 +537,24 @@ export class Push {
       }),
       { successful: 0, failed: 0, skipped: 0 }
     );
-    emitRunEnd({
-      success: input.success,
-      exitCode: input.exitCode,
-      totals,
-      failures: input.failures.length,
-      warnings: input.warnings.length,
-      operationErrors: input.operationErrors.map((e) => e.error),
-      elapsedMs: input.elapsedMs,
-    });
+    // run-end goes last, after the summary file is written, so a reader that opens the summary
+    // when it sees run-end always finds this run's summary.
+    const runEnd = () =>
+      emitRunEnd({
+        success: input.success,
+        exitCode: input.exitCode,
+        totals,
+        failures: input.failures.length,
+        warnings: input.warnings.length,
+        operationErrors: input.operationErrors.map((e) => e.error),
+        elapsedMs: input.elapsedMs,
+      });
 
     const outputPath = state.jsonSummary;
-    if (!outputPath) return;
+    if (!outputPath) {
+      runEnd();
+      return;
+    }
 
     try {
       const summary = buildJsonSummary({
@@ -595,6 +601,7 @@ export class Push {
 ⚠️  Could not build JSON summary — ${error?.message || error}`)
       );
     }
+    runEnd();
   }
 
   /**

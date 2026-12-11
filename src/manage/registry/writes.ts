@@ -424,7 +424,8 @@ export const assetWrites: Endpoint[] = [
     effect: "write",
     sdk: ["assetMethods.moveFile"],
     args: [pos("id", "number", "Asset (media) ID"), pos("folder", "string", "Destination folder path")],
-    call: (c, a) => c.assetMethods.moveFile(a.id, q(a.folder), a.guid),
+    // moveFile encodes newFolder itself, so it gets the raw value (q() here would encode it twice).
+    call: (c, a) => c.assetMethods.moveFile(a.id, a.folder, a.guid),
   },
   {
     resource: "asset",

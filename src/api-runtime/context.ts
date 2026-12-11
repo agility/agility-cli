@@ -72,7 +72,15 @@ export async function createApiContext(args: ApiArgs): Promise<ApiContext> {
   try {
     token = await auth.getToken();
   } catch (err: any) {
-    throw new CliError("auth", stripEmoji(err?.message || "Not logged in. Run `agility login`."));
+    // An expired login that has a refresh token is renewed, as sync does (PROD-3449), before
+    // giving up: otherwise `manage` stops working each day while `sync` keeps going.
+    const renewed = await auth.refreshLoginToken().catch(() => false);
+    if (!renewed) throw new CliError("auth", stripEmoji(err?.message || "Not logged in. Run `agility login`."));
+    try {
+      token = await auth.getToken();
+    } catch (again: any) {
+      throw new CliError("auth", stripEmoji(again?.message || "Not logged in. Run `agility login`."));
+    }
   }
 
   const baseUrl = auth.determineBaseUrl(guid);

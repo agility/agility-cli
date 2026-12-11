@@ -10,13 +10,14 @@ const listParams = (a: any) => ({
   skip: a.skip,
 });
 
+// Only flags the SDK method really sends: getContentItems sends filter but not showDeleted, and
+// getContentList sends showDeleted but not filter (it takes --where instead). A flag that is
+// accepted and dropped would look applied while it isn't.
 const listFlags = [
   ...takeSkip(50),
   flag("sort", "string", "Field to sort by"),
   flag("direction", "string", "Sort direction", { choices: ["asc", "desc"] }),
-  flag("filter", "string", "Server-side filter expression"),
   flag("list-fields", "string", "Comma-separated fields for the server to return"),
-  flag("show-deleted", "boolean", "Include deleted items", { default: false }),
 ];
 
 export const content: Endpoint[] = [
@@ -36,7 +37,11 @@ export const content: Endpoint[] = [
     describe: "List the items in a container",
     effect: "read",
     sdk: ["contentMethods.getContentItems"],
-    args: [pos("referenceName", "string", "Container reference name"), ...listFlags],
+    args: [
+      pos("referenceName", "string", "Container reference name"),
+      ...listFlags,
+      flag("filter", "string", "Server-side filter expression"),
+    ],
     needsLocale: true,
     paged: { take: "take", skip: "skip" },
     call: (c, a) => c.contentMethods.getContentItems(a.referenceName, a.guid, a.locale, listParams(a)),
@@ -50,6 +55,7 @@ export const content: Endpoint[] = [
     args: [
       pos("referenceName", "string", "Container reference name"),
       ...listFlags,
+      flag("show-deleted", "boolean", "Include deleted items", { default: false }),
       flag("where", "json", "ContentListFilterModel as JSON, @file.json or - for stdin"),
     ],
     needsLocale: true,

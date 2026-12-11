@@ -180,7 +180,7 @@ yargs.command({
     // Validate pull command requirements
     const isValidCommand = await auth.validateCommand("pull");
     if (!isValidCommand) {
-      process.exit(EXIT_CODES.usage);
+      process.exit(EXIT_CODES[auth.failure]);
     }
 
     const pull = new Pull();
@@ -337,7 +337,10 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
       );
     }
     if (auth.failure === "error") {
-      abort(EXIT_CODES.error, "Could not read the instances' locales — see the message above.");
+      abort(
+        EXIT_CODES.error,
+        "Could not read the instances' API keys or locales — see the message above. It may be temporary."
+      );
     }
     abort(
       EXIT_CODES.auth,
@@ -348,8 +351,8 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
   // Validate sync command requirements
   const isValidCommand = await auth.validateCommand("push");
   if (!isValidCommand) {
-    // A failed precondition (e.g. a requested locale missing on the target).
-    abort(EXIT_CODES.usage, "Command validation failed — a precondition for this sync was not met.");
+    // A failed precondition (e.g. a missing GUID), lost access, or an API error: auth.failure says which.
+    abort(EXIT_CODES[auth.failure], "Command validation failed — see the message above.");
   }
 
   const push = new Push();

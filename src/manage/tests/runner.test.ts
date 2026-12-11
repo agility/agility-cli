@@ -174,4 +174,11 @@ describe("callAll", () => {
     await callAll(wrapped, {} as any, { guid: "g", take: 10, skip: 0 });
     expect(calls).toEqual([0, 10]);
   });
+
+  it("keeps paging when the server caps the page below --take but the total says there's more", async () => {
+    const e = listing(25);
+    const capped: Endpoint = { ...e, call: (c, a) => e.call(c, { ...a, take: Math.min(a.take, 4) }) };
+    const r: any = await callAll(capped, {} as any, { guid: "g", take: 10, skip: 0 });
+    expect(r.assetMedias).toHaveLength(25);
+  });
 });

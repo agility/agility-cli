@@ -70,6 +70,11 @@ function normalizeArg(arg: string): string {
 export function normalizeProcessArgs(): boolean {
   let normalized = false;
 
+  // `manage` takes data as values (--data JSON, comments, search text, filters), where a dash or a
+  // curly quote is content, not a pasted flag. Rewriting them would change or break what's saved,
+  // so its arguments are left exactly as typed (PROD-3590 review).
+  if (process.argv[2] === "manage") return false;
+
   // Skip first two args (node executable and script path)
   for (let i = 2; i < process.argv.length; i++) {
     const original = process.argv[i];

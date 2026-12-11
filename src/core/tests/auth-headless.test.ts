@@ -44,3 +44,18 @@ describe("Auth.failure (PROD-3590)", () => {
     expect(new Auth().failure).toBe("auth");
   });
 });
+
+describe("keyFailureOf (PROD-3590)", () => {
+  const { keyFailureOf } = require("../auth");
+  it("is auth for 401 or 403", () => {
+    expect(keyFailureOf([new Error("HTTP 401: Unauthorized for https://x")])).toBe("auth");
+    expect(keyFailureOf([{ response: { status: 403 } }])).toBe("auth");
+  });
+  it("is usage when every GUID was not found", () => {
+    expect(keyFailureOf([new Error("HTTP 404: Not Found for https://x")])).toBe("usage");
+  });
+  it("is error for a 5xx or a network failure, which may be transient", () => {
+    expect(keyFailureOf([new Error("HTTP 503: Service Unavailable for https://x")])).toBe("error");
+    expect(keyFailureOf([new Error("getaddrinfo ENOTFOUND")])).toBe("error");
+  });
+});

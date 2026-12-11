@@ -49,7 +49,8 @@ export const gallery: Endpoint[] = [
     sdk: ["assetMethods.getGalleries"],
     args: [flag("search", "string", "Only galleries whose name contains this"), ...takeSkip(100)],
     paged: { take: "take", skip: "skip" },
-    call: (c, a) => c.assetMethods.getGalleries(a.guid, a.search, a.take, a.skip),
+    // getGalleries concatenates search into the URL as is: q() encodes it, and sends "" rather than "null".
+    call: (c, a) => c.assetMethods.getGalleries(a.guid, q(a.search), a.take, a.skip),
   },
   {
     resource: "gallery",

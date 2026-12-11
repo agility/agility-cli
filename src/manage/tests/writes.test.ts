@@ -6,7 +6,7 @@ import { CliError, messageOf } from "../../api-runtime/outcome";
 import { Writer } from "../../api-runtime/output";
 import { batchIDsOf, itemError, waitForBatches } from "../batch-wait";
 import { appendAudit, auditLogPath, AuditEntry, confirmQuestion, planOf } from "../guards";
-import { requestEndpoint, requestPath } from "../request";
+import { instanceUrl, requestEndpoint, requestPath } from "../request";
 import { folderMediaID, versionWarnings } from "../registry/writes";
 import { runEndpoint, RunDeps } from "../runner";
 import { Endpoint, flag, pos, q } from "../types";
@@ -414,8 +414,23 @@ describe("manage request", () => {
     expect(requestPath("/en-us/item/1?x=1")).toBe("en-us/item/1?x=1");
   });
 
-  it.each(["https://evil.test/x", "a/../../other-guid/x", "a/%2e%2E/x", "a%2f..%2fx", ""])("refuses %j", (p) => {
+  it.each([
+    "https://evil.test/x",
+    "a/../../other-guid/x",
+    "a/%2e%2E/x",
+    "a%2f..%2fx",
+    "x\\..\\..\\other-guid\\webhook\\123",
+    "x%5c..%5c..%5cother-guid",
+    "",
+  ])("refuses %j", (p) => {
     expect(() => requestPath(p)).toThrow();
+  });
+
+  it("builds the URL only when it resolves inside the instance", () => {
+    expect(instanceUrl("https://mgmt.test", "abc-u", "en-us/item/1")).toBe(
+      "https://mgmt.test/api/v1/instance/abc-u/en-us/item/1"
+    );
+    expect(() => instanceUrl("https://mgmt.test", "abc-u", "x\\..\\..\\other-u\\webhook")).toThrow();
   });
 
   it("classifies the method", () => {

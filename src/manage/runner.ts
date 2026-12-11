@@ -125,7 +125,11 @@ export async function callAll(e: Endpoint, client: mgmtApi.ApiClient, a: Resolve
     }
     all.push(...l.list);
     const total = (result as any)?.totalCount;
-    if (l.list.length < take || (typeof total === "number" && all.length >= total)) break;
+    // With a total, page until it's reached or a page comes back empty: a server that caps the
+    // page size below --take returns "short" pages that aren't the last one. Without a total, a
+    // short page is the only sign of the end.
+    if (l.list.length === 0) break;
+    if (typeof total === "number" ? all.length >= total : l.list.length < take) break;
     skip += l.list.length;
   }
   return key === null ? all : { ...(first as object), [key]: all };
