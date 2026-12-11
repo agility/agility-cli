@@ -184,6 +184,130 @@ agility sync --sourceGuid="abc123" --targetGuid="def456" --autoPublish=content
 agility sync --sourceGuid="abc123" --targetGuid="def456" --autoPublish=pages
 ```
 
+#### Exit codes
+
+`sync`, `push` and `reverse-sync` use the same codes as [`manage`](#exit-codes-1), so a script or runner can tell why a run stopped. `pull` uses `0`, `1`, `2` and `4`.
+
+| Code | Status     | When                                                                                         |
+| ---- | ---------- | -------------------------------------------------------------------------------------------- |
+| `0`  | `ok`       | The sync finished with no failed items                                                       |
+| `1`  | `error`    | Items failed, or the run stopped partway                                                     |
+| `2`  | `usage`    | The run can't start as asked: a missing GUID, or a requested locale the target doesn't have  |
+| `3`  | `conflict` | `--preflight` found conflicts. Nothing was written                                           |
+| `4`  | `auth`     | Not logged in, the token was refused, or no access to one of the instances                   |
+
+With `--headless` and no usable login, the CLI stops with code `4` instead of opening a browser sign-in, which nobody could finish. Pass `--token` or set `AGILITY_TOKEN`.
+
+#### Progress events
+
+`--events <path>` writes the run's progress to a file while it runs, one JSON object per line, so a runner or UI can show a live run by reading the file as it grows. `--jsonSummary` is still the full report at the end.
+
+```bash
+agility sync --sourceGuid="abc123" --targetGuid="def456" --headless --events run/events.ndjson --jsonSummary run/summary.json
+```
+
+```json
+{"v":1,"seq":1,"t":"2026-12-11T19:05:48.229Z","type":"run-start","command":"sync","source":"abc123","target":"def456","cliVersion":"2.0.0"}
+{"v":1,"seq":4,"t":"2026-12-11T19:05:55.102Z","type":"step-start","step":"pushModels","description":"Push content models and field definitions"}
+{"v":1,"seq":5,"t":"2026-12-11T19:05:57.311Z","type":"step-end","step":"pushModels","description":"Push content models and field definitions","status":"success","successful":8,"failed":0,"skipped":1,"elapsedMs":2209}
+{"v":1,"seq":21,"t":"2026-12-11T19:06:52.493Z","type":"run-end","success":true,"exitCode":0,"exitReason":"ok","totals":{"successful":77,"failed":0,"skipped":25}}
+```
+
+- Every line has `v` (the format version), `seq`, `t` and `type`: `run-start`, `step-start`, `step-end` or `run-end`.
+- Steps are the pull, then each push step (per locale for content and pages), then page order, deletes and list order. A step that didn't run has a `step-end` with status `notRun` and no `step-start`.
+- `run-end` is the last line whenever the CLI gets to report. If the process ends without one, it was killed.
+- The file is started fresh on each run. Writing it never fails the run.
+
+### Manage Command
+
+Call the Management API from the command line, one operation at a time. `agility manage` has a command for every method of the [Management SDK](https://www.npmjs.com/package/@agility/management-sdk): reads, writes and deletes on content, pages, templates, models, containers, assets, galleries, batches, users, webhooks, URL redirections and the instance. It's built for scripts and agents as well as people: the output is plain JSON, and each kind of failure has its own exit code.
+
+```bash
+agility manage <resource> <action> [arguments] [flags]
+```
+
+The full list of commands and their arguments is in the [command reference](docs/manage-commands.md). `agility manage --help` and `agility manage <resource> --help` show the same list.
+
+```bash
+# Read
+agility manage content get 123 --locale en-us
+agility manage content list posts --all --fields contentID,fields.title
+agility manage model list --type component --output table
+agility manage page sitemap --locale en-us
+
+# Write (asks before it changes anything)
+agility manage content save --data @post.json --locale en-us
+agility manage content publish 123 --locale en-us
+agility manage asset upload ./logo.png --folder /images
+
+# Anything the SDK doesn't wrap: a raw call under /api/v1/instance/<guid>/
+agility manage request GET roles
+```
+
+#### Instance, locale and login
+
+- **Instance:** `--guid`, or `AGILITY_GUID` in `.env`.
+- **Locale:** `--locale`, then `AGILITY_LOCALES` in `.env` when it names exactly one, then the instance's only locale. If more than one is possible, the command stops with exit code 2 and lists them. It never guesses.
+- **Login:** the same as the other commands: `--token`, `AGILITY_TOKEN`, or your `agility login`.
+
+#### Output
+
+stdout carries only the result, so `agility manage ... | jq` works. Messages and errors go to stderr.
+
+- `--fields contentID,fields.title` keeps only those fields (dotted paths work). On a list, it applies to each item.
+- `--output table` prints a table instead of JSON.
+- `--all` pages through every result of a list.
+- `--json` prints one result document instead of the bare result:
+
+```json
+{
+  "schemaVersion": 1,
+  "command": "manage content get",
+  "status": "ok",
+  "exitCode": 0,
+  "result": {},
+  "errors": [],
+  "warnings": [],
+  "run": { "startedAt": "…", "durationMs": 0, "cliVersion": "…" }
+}
+```
+
+Operations on several items also carry `items`, one entry per item. Everything that changes between two identical runs is under `run`.
+
+#### Exit codes
+
+`manage` exits with these codes, with or without `--json`. `sync`, `push` and `reverse-sync` use the same codes ([Sync exit codes](#exit-codes)); `verify` keeps its own.
+
+| Code | Status      | When                                                                          |
+| ---- | ----------- | ----------------------------------------------------------------------------- |
+| `0`  | `ok`        | It worked                                                                     |
+| `1`  | `error`     | Any other failure, including a server error                                   |
+| `2`  | `usage`     | A bad flag or argument, an unknown resource or action, or an ambiguous locale |
+| `3`  | `conflict`  | HTTP 409: something with that name or URL already exists                      |
+| `4`  | `auth`      | HTTP 401 or 403, or not logged in                                             |
+| `5`  | `not_found` | HTTP 404                                                                      |
+| `6`  | `refused`   | A write or delete with no terminal and no `--yes`, or "no" at the prompt      |
+
+Content and page saves are last-write-wins: the API doesn't check whether someone else changed the item since you read it. So exit code 3 means "already exists", not "edited by someone else". When a save sends the `versionID` it read and the item has changed since, `manage` adds a warning, and the save still goes through.
+
+#### Writes and deletes
+
+- **Confirmation:** a write or delete asks first when it runs in a terminal. `--yes` skips the question. Without a terminal (a script, CI, an agent), it refuses with exit code 6 unless you pass `--yes`.
+- **`--dry-run`** shows what would be sent, and sends nothing.
+- **`--data`** takes JSON inline, from a file (`--data @item.json`), or from stdin (`--data -`).
+- **Batches:** a write that runs as a batch (saves, publishing, workflow actions) waits for the batch to finish and reports each item, up to `--timeout` seconds (300 by default). `--no-wait` returns the batch IDs straight away.
+- **Audit log:** each write is recorded in `~/.agility/manage-audit.jsonl` (command, instance, IDs, result). Set `AGILITY_AUDIT_LOG` to another path to move it, or to `off` to turn it off.
+
+```bash
+# In a script: no prompt, check the exit code
+agility manage content publish 123 --locale en-us --yes --json > result.json
+case $? in
+  0) echo "published" ;;
+  5) echo "no such item" ;;
+  *) echo "failed"; cat result.json ;;
+esac
+```
+
 ---
 
 ## Advanced Topics

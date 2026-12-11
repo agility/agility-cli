@@ -6,6 +6,7 @@ import { PusherResult, SourceData, FailureDetail } from "../../types/sourceData"
 import { state } from "../../core/state";
 import { PUSH_OPERATIONS, PushOperationsRegistry, PushOperationConfig } from "./push-operations-config";
 import type { JsonSummaryPhase } from "../../core/json-summary";
+import { emitStepEnd, emitStepStart } from "../../core/events";
 
 export interface PushResults {
   successful: string[];
@@ -280,9 +281,8 @@ export class Pushers {
         );
       }
 
-      const { resolveContainerSyncScope, printContainerSyncScope } = await import(
-        "../containers/resolve-container-sync-scope"
-      );
+      const { resolveContainerSyncScope, printContainerSyncScope } =
+        await import("../containers/resolve-container-sync-scope");
       const containerScope = await resolveContainerSyncScope({
         sourceGuid,
         targetGuid,
@@ -318,9 +318,8 @@ export class Pushers {
       ...(elements.includes("Pages") ? (["pages"] as const) : []),
     ];
     if (readinessKinds.length > 0) {
-      const { checkSourceReadiness, readinessError, readinessWarnings, printReadinessIssues } = await import(
-        "./source-readiness"
-      );
+      const { checkSourceReadiness, readinessError, readinessWarnings, printReadinessIssues } =
+        await import("./source-readiness");
       const { readMappingsForGuidPair } = await import("../mappers/mapping-reader");
       const counts = [];
       for (const locale of locales) {
@@ -453,6 +452,8 @@ export class Pushers {
       // republishes the pages a move put in staging.
       if (elements.includes("Pages")) {
         const { runSyncPageOrder } = await import("../page-order/sync-page-order");
+        const pageOrderStartedAt = Date.now();
+        emitStepStart({ operation: "pageOrder", description: "Put synced pages in the source's parent and order" });
         const order = await runSyncPageOrder({ sourceGuid, targetGuid, locales });
         totalSuccess += order.successful;
         totalFailures += order.failed;
@@ -467,12 +468,15 @@ export class Pushers {
           skipped: order.skipped,
           status: order.status === "error" ? "error" : "success",
         });
+        emitStepEnd(phases[phases.length - 1], Date.now() - pageOrderStartedAt);
       }
 
       // --syncDeletes runs last: every push has repointed what it could, so the targets that are
       // still only reachable from a deleted source can go, dependents first.
       if (state.syncDeletes) {
         const { runSyncDeletes } = await import("../deleters/sync-deletes");
+        const syncDeletesStartedAt = Date.now();
+        emitStepStart({ operation: "syncDeletes", description: "Delete entities deleted in the source" });
         const deletes = await runSyncDeletes({ sourceGuid, targetGuid, locales, elements });
         totalSuccess += deletes.successful;
         totalFailures += deletes.failed;
@@ -487,6 +491,7 @@ export class Pushers {
           skipped: deletes.skipped,
           status: deletes.status === "error" ? "error" : "success",
         });
+        emitStepEnd(phases[phases.length - 1], Date.now() - syncDeletesStartedAt);
       }
 
       // List order runs after content and deletes, and before auto-publish (which copies each
@@ -494,6 +499,8 @@ export class Pushers {
       // differs from the source's.
       if (elements.includes("Content")) {
         const { runSyncListOrder } = await import("../list-order/sync-list-order");
+        const listOrderStartedAt = Date.now();
+        emitStepStart({ operation: "listOrder", description: "Put synced content lists in the source's item order" });
         const order = await runSyncListOrder(
           { sourceGuid, targetGuid, locales },
           isScoped ? scopedContent : undefined,
@@ -512,6 +519,7 @@ export class Pushers {
           skipped: order.skipped,
           status: order.status === "error" ? "error" : "success",
         });
+        emitStepEnd(phases[phases.length - 1], Date.now() - listOrderStartedAt);
       }
 
       // Guid-level phases that run after every locale's content and pages, and after page order,
@@ -603,19 +611,34 @@ export class Pushers {
       // "notRun", not a zero-count success: the pusher was never invoked. Reporting this as a
       // clean run would hide an --elements filter that silently excluded a phase someone meant
       // to sync.
+      const notRun = this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "notRun" });
+      emitStepEnd(notRun);
       return {
         success: 0,
         failures: 0,
         skipped: 0,
         failureDetails: [],
         warningDetails: [],
-        phase: this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "notRun" }),
+        phase: notRun,
       };
     }
 
     this.config.onOperationStart?.(config.name, state.sourceGuid, state.targetGuid);
 
-    const pusherResult: PusherResult = await config.handler(sourceData, targetData, locale);
+    const stepStartedAt = Date.now();
+    emitStepStart(this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "success" }));
+
+    let pusherResult: PusherResult;
+    try {
+      pusherResult = await config.handler(sourceData, targetData, locale);
+    } catch (error) {
+      // Close the step in the events file before the throw, so a live view doesn't show it running.
+      emitStepEnd(
+        this.buildPhaseRecord(config, locale, { successful: 0, failed: 0, skipped: 0, status: "error" }),
+        Date.now() - stepStartedAt
+      );
+      throw error;
+    }
 
     // Collect publishable IDs for workflow operations
     if (pusherResult.publishableIds && pusherResult.publishableIds.length > 0) {
@@ -645,6 +668,14 @@ export class Pushers {
       pusherResult.status === "success"
     );
 
+    const phase = this.buildPhaseRecord(config, locale, {
+      successful: pusherResult.successful || 0,
+      failed: pusherResult.failed || 0,
+      skipped: pusherResult.skipped || 0,
+      status: pusherResult.status === "error" ? "error" : "success",
+    });
+    emitStepEnd(phase, Date.now() - stepStartedAt);
+
     // Return the counts so they can be accumulated by the caller
     return {
       success: pusherResult.successful || 0,
@@ -652,12 +683,7 @@ export class Pushers {
       skipped: pusherResult.skipped || 0,
       failureDetails: pusherResult.failureDetails || [],
       warningDetails: pusherResult.warningDetails || [],
-      phase: this.buildPhaseRecord(config, locale, {
-        successful: pusherResult.successful || 0,
-        failed: pusherResult.failed || 0,
-        skipped: pusherResult.skipped || 0,
-        status: pusherResult.status === "error" ? "error" : "success",
-      }),
+      phase,
     };
   }
 

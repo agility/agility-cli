@@ -1,4 +1,5 @@
 import { getState, initializeLogger, finalizeLogger, getLogger } from "./state";
+import { emitStepEnd, emitStepStart } from "./events";
 import ansiColors from "ansi-colors";
 import { markPullStart } from "../lib/incremental";
 import { waitForFetchApiSync } from "../lib/shared/get-fetch-api-status";
@@ -63,6 +64,8 @@ export class Pull {
       }
 
       // Execute concurrent downloads for all GUIDs, locales and channels (sitemaps)
+      const pullStep = { operation: "pull", description: `Pull ${guidsToProcess.join(" and ")}` };
+      emitStepStart(pullStep);
       const results = await this.downloader.instanceOrchestrator(fromPush);
 
       const totalElapsedTime = Date.now() - totalStartTime;
@@ -80,6 +83,16 @@ export class Pull {
       });
 
       const success = totalFailed === 0;
+      emitStepEnd(
+        {
+          ...pullStep,
+          successful: totalSuccessful,
+          failed: totalFailed,
+          skipped: 0,
+          status: success ? "success" : "error",
+        },
+        Date.now() - totalStartTime
+      );
 
       // Only show completion summary and finalize logger for standalone pull operations
       // When called from push/sync, the parent operation handles its own summary

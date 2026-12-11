@@ -18,6 +18,23 @@ function getKeytar() {
   return _keytar;
 }
 import { exit } from "process";
+import { httpStatusOf } from "../api-runtime/outcome";
+
+/**
+ * Why reading the API keys failed (PROD-3590): 401/403 is auth, 404 a GUID that doesn't exist
+ * (usage), anything else, such as a 5xx or a network error, a failure worth retrying (error).
+ * getPreviewKey/getFetchKey throw plain Errors that carry the status only in the message.
+ */
+export function keyFailureOf(errors: unknown[]): "auth" | "usage" | "error" {
+  // Messages read "HTTP 401: …" (getPreviewKey, getFetchKey) or "HTTP error! status: 401" (getUser).
+  const statuses = errors.map(
+    (e: any) =>
+      httpStatusOf(e) ?? Number(/HTTP (\d{3})|status: (\d{3})/.exec(String(e?.message))?.slice(1).find(Boolean))
+  );
+  if (statuses.some((s) => s === 401 || s === 403)) return "auth";
+  if (statuses.length > 0 && statuses.every((s) => s === 404)) return "usage";
+  return "error";
+}
 import ansiColors from "ansi-colors";
 import {
   TokenKeeper,
@@ -346,7 +363,15 @@ export class Auth {
    * Complete initialization: .env priming + validation + authentication + setup
    * Handles everything needed to get the CLI ready for operation
    */
+  /**
+   * Why the last init() returned false (PROD-3590): "auth" (not logged in, token refused, no access)
+   * "usage" (it can't run as asked, such as a requested locale the target lacks) or "error" (an
+   * API call failed). Callers map it to exit code 4, 2 or 1.
+   */
+  failure: "auth" | "usage" | "error" = "auth";
+
   async init(): Promise<boolean> {
+    this.failure = "auth";
     // Step 1: Authenticate (PAT or Auth0)
     const hasPAT = await this.hasPersonalAccessToken();
     if (hasPAT) {
@@ -367,6 +392,7 @@ export class Auth {
     state.sourceApiKeys = null;
     state.targetApiKeys = null;
     const failedGuids: string[] = [];
+    const keyErrors: unknown[] = [];
 
     for (const [role, guid] of [
       ["source", state.sourceGuid],
@@ -384,12 +410,14 @@ export class Auth {
           }
         } catch (error) {
           failedGuids.push(guid);
+          keyErrors.push(error);
         }
       }
     }
 
     // If any GUIDs failed key retrieval, this is almost certainly an auth or GUID problem
     if (failedGuids.length > 0) {
+      this.failure = keyFailureOf(keyErrors);
       console.log(ansiColors.red(`\nError: Failed to retrieve API keys for one or more specified GUIDs.`));
       console.log(ansiColors.red(`This usually means either:`));
       console.log(ansiColors.red(`  1. Your authentication has expired — run 'agility login' to re-authenticate`));
@@ -473,6 +501,7 @@ export class Auth {
                 `⚠️  Target instance ${state.targetGuid}: Missing ${validationScope} locales ${missingLocales.join(", ")} (available: ${targetLocales.join(", ")})`
               )
             );
+            this.failure = "usage"; // PROD-3590: a precondition, not an auth failure
             return false; // Cannot proceed with missing locales
           }
         }
@@ -527,6 +556,9 @@ export class Auth {
           // No explicit locales and auto-detect failed — can't safely assume en-us
           console.log(ansiColors.red(`Error: Could not detect available locales and no --locales flag was provided.`));
           console.log(ansiColors.red(`Please specify locales explicitly with --locales (e.g., --locales en-us)\n`));
+          // Reading the locales failed (possibly a transient API error), so this is neither the
+          // caller's mistake nor an auth failure.
+          this.failure = "error";
           return false;
         }
       }
@@ -627,6 +659,18 @@ export class Auth {
       }
     } else {
       console.log(ansiColors.yellow("No token found in keychain. Starting auth flow..."));
+    }
+
+    // PROD-3590: a headless run has nobody to finish a browser sign-in, so waiting for one only
+    // hangs it (a hosted runner until its time limit). Fail now and say what works instead.
+    if (state.headless) {
+      console.log(
+        ansiColors.red(
+          "❌ No valid login, and a headless run can't sign in through a browser. " +
+            "Pass --token or set AGILITY_TOKEN (a Personal Access Token), or run `agility login` first."
+        )
+      );
+      return false;
     }
 
     const cliCode = await this.authorize();
@@ -1009,6 +1053,9 @@ export class Auth {
         return { hasPermission: true, role: "Manager" };
       }
     } catch (err) {
+      // PROD-3590: only a refused login means "no permission". A 5xx or network error is rethrown, so
+      // the caller reports a failure worth retrying (exit 1) instead of an auth failure (exit 4).
+      if (keyFailureOf([err]) !== "auth") throw err;
       console.log(ansiColors.red(`Error checking user role: ${err}`));
       console.log(ansiColors.yellow(`You do not have the required permissions on the target instance ${guid}.`));
       return { hasPermission: false, role: null };
@@ -1084,6 +1131,7 @@ export class Auth {
    * This should be called by each command after auth.init()
    */
   async validateCommand(commandType: "pull" | "sync" | "clean" | "interactive" | "push" | "verify"): Promise<boolean> {
+    this.failure = "usage";
     const missingFields: string[] = [];
 
     // Check command-specific requirements
@@ -1149,6 +1197,7 @@ export class Auth {
       missingFields.forEach((field) => {
         console.log(ansiColors.red(`   • ${field}`));
       });
+      this.failure = "usage";
       return false;
     }
 
@@ -1180,6 +1229,7 @@ export class Auth {
               `Could not retrieve the required API key (preview: ${state.preview}) for source instance ${state.sourceGuid}. Check API key configuration in Agility.`
             )
           );
+          this.failure = "usage";
           return false;
         }
       } else if (commandType === "verify") {
@@ -1209,11 +1259,15 @@ export class Auth {
               `Could not retrieve the required API key (preview: ${state.preview}) for instance ${state.sourceGuid}. Check API key configuration in Agility.`
             )
           );
+          this.failure = "usage";
           return false;
         }
       }
     } catch (error) {
       console.log(ansiColors.red(`Error during command validation: ${error.message}`));
+      // PROD-3590: exit with why it failed. "You do not have the required permissions" and "Could
+      // not retrieve user details … you have access" are access problems; otherwise use the status.
+      this.failure = /permissions|have access/i.test(String(error?.message)) ? "auth" : keyFailureOf([error]);
       return false;
     }
 

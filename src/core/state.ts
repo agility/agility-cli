@@ -42,6 +42,7 @@ export interface State {
   preflight: boolean; // Preflight mode - report planned sync actions without writing to target/mappings
   fullPull: boolean; // PROD-2614: discard content sync tokens and do a full content re-pull that removes stale local files
   jsonSummary: string; // Path to write the machine-readable run summary to; empty = disabled
+  events: string; // Path to append progress events (JSON lines) to; empty = disabled
 
   // Workflow operation control
   operationType?: string; // Workflow operation: publish, unpublish, approve, decline, requestApproval
@@ -182,6 +183,7 @@ export const state: State = {
   preflight: false,
   fullPull: false,
   jsonSummary: "",
+  events: "",
   autoPublish: "", // Empty string = disabled
 
   // Explicit ID overrides (bypass mappings lookup)
@@ -304,6 +306,7 @@ export function setState(argv: any) {
 
   // Machine-readable run summary
   if (argv.jsonSummary !== undefined) state.jsonSummary = String(argv.jsonSummary);
+  if (argv.events !== undefined) state.events = String(argv.events);
 
   // Workflow operation control
   if (argv.operationType !== undefined) state.operationType = argv.operationType;
@@ -498,6 +501,7 @@ export function resetState() {
   state.preflight = false;
   state.fullPull = false;
   state.jsonSummary = "";
+  state.events = "";
 
   // Workflow operation control
   state.operationType = undefined;
