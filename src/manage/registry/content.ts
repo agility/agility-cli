@@ -13,9 +13,10 @@ const listParams = (a: any) => ({
 /**
  * A content-list response as people read it (2.0.1). The API nests its rows one level (`items: [[…]]`) and names the
  * content ID `itemContainerID`; `contentItemID` is the version ID, which `content get` doesn't take. Each page is
- * flattened, so `--all` pages by rows (it advanced one row per request before), and every row gets `contentID` (the ID
- * `content get`, `publish` and the rest take) and `versionID`. The API's own fields stay, so nothing that reads them
- * breaks.
+ * flattened, so `--all` pages by rows (in 2.0.0 it advanced one row per request and repeated rows), and every row gets
+ * `contentID` (the ID `content get`, `publish` and the rest take) and `versionID`. The API's own fields stay on each
+ * row, but the shape changes: `items` is a flat list of rows, not one inner list per page. A script that read 2.0.0's
+ * `items[0][…]` must read `items[…]` (release note on PR #287).
  */
 export function normalizeContentList(result: any): any {
   if (!result || typeof result !== "object" || !Array.isArray(result.items)) return result;
