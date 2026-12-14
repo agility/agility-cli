@@ -10,6 +10,29 @@ const listParams = (a: any) => ({
   skip: a.skip,
 });
 
+/**
+ * A content-list response as people read it (2.0.1). The API nests its rows one level (`items: [[…]]`) and names the
+ * content ID `itemContainerID`; `contentItemID` is the version ID, which `content get` doesn't take. Each page is
+ * flattened, so `--all` pages by rows (in 2.0.0 it advanced one row per request and repeated rows), and every row gets
+ * `contentID` (the ID `content get`, `publish` and the rest take) and `versionID`. The API's own fields stay on each
+ * row, but the shape changes: `items` is a flat list of rows, not one inner list per page. A script that read 2.0.0's
+ * `items[0][…]` must read `items[…]` (release note on PR #287).
+ */
+export function normalizeContentList(result: any): any {
+  if (!result || typeof result !== "object" || !Array.isArray(result.items)) return result;
+  const rows = result.items.every((row: unknown) => Array.isArray(row)) ? result.items.flat() : result.items;
+  return {
+    ...result,
+    items: rows.map((row: any) => {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+      const ids: Record<string, unknown> = {};
+      if (row.contentID === undefined && row.itemContainerID !== undefined) ids.contentID = row.itemContainerID;
+      if (row.versionID === undefined && row.contentItemID !== undefined) ids.versionID = row.contentItemID;
+      return { ...ids, ...row };
+    }),
+  };
+}
+
 // Only flags the SDK method really sends: getContentItems sends filter but not showDeleted, and
 // getContentList sends showDeleted but not filter (it takes --where instead). A flag that is
 // accepted and dropped would look applied while it isn't.
@@ -34,7 +57,7 @@ export const content: Endpoint[] = [
   {
     resource: "content",
     action: "list",
-    describe: "List the items in a container",
+    describe: "List the items in a container (each row's contentID is the ID other content commands take)",
     effect: "read",
     sdk: ["contentMethods.getContentItems"],
     args: [
@@ -44,7 +67,8 @@ export const content: Endpoint[] = [
     ],
     needsLocale: true,
     paged: { take: "take", skip: "skip" },
-    call: (c, a) => c.contentMethods.getContentItems(a.referenceName, a.guid, a.locale, listParams(a)),
+    call: async (c, a) =>
+      normalizeContentList(await c.contentMethods.getContentItems(a.referenceName, a.guid, a.locale, listParams(a))),
   },
   {
     resource: "content",
@@ -60,7 +84,10 @@ export const content: Endpoint[] = [
     ],
     needsLocale: true,
     paged: { take: "take", skip: "skip" },
-    call: (c, a) => c.contentMethods.getContentList(a.referenceName, a.guid, a.locale, listParams(a), a.where),
+    call: async (c, a) =>
+      normalizeContentList(
+        await c.contentMethods.getContentList(a.referenceName, a.guid, a.locale, listParams(a), a.where)
+      ),
   },
   {
     resource: "content",
