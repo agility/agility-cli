@@ -6,6 +6,12 @@ beforeEach(() => {
 });
 
 describe("normalizeProcessArgs", () => {
+  it("leaves manage arguments as typed, even after a global option (PROD-3590)", () => {
+    process.argv = ["node", "script.js", "--dev", "manage", "content", "save", "--data", '{"t":"Q1 — “results”"}'];
+    expect(normalizeProcessArgs()).toBe(false);
+    expect(process.argv[7]).toBe('{"t":"Q1 — “results”"}');
+  });
+
   it("returns false when no normalization needed", () => {
     process.argv = ["node", "script.js", "--sourceGuid", "abc123"];
     expect(normalizeProcessArgs()).toBe(false);

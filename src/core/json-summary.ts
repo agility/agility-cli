@@ -210,12 +210,14 @@ export function buildAbortSummary(input: {
   options: JsonSummary["options"];
   startedAt: Date;
   cliVersion?: string;
+  /** Defaults to 1. PROD-3590: an auth failure is 4 and a bad request 2, as for `manage`. */
+  exitCode?: number;
 }): JsonSummary {
   const now = new Date();
   return buildJsonSummary({
     command: input.command,
     success: false,
-    exitCode: 1,
+    exitCode: input.exitCode ?? 1,
     source: input.source,
     target: input.target,
     options: input.options,
@@ -256,7 +258,8 @@ export function emitAbortSummary(
     channel?: string;
   },
   reason: string,
-  startedAt: Date = new Date()
+  startedAt: Date = new Date(),
+  exitCode: number = 1
 ): { written: boolean; error?: string } {
   if (!runState.jsonSummary) return { written: false };
   try {
@@ -276,6 +279,7 @@ export function emitAbortSummary(
         channel: runState.channel || "",
       },
       startedAt,
+      exitCode,
     });
     return writeJsonSummary(runState.jsonSummary, summary);
   } catch (error: any) {

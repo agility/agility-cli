@@ -38,14 +38,21 @@ import { runVerifyCommand } from "./core/verify";
 import { WorkflowOperation } from "./lib/workflows";
 
 import { initializeLogger, getLogger, finalizeLogger } from "./core/state";
-import { emitAbortSummary } from "./core/json-summary";
+import { emitAbortSummary, resolveCliVersion } from "./core/json-summary";
+import { emitRunEnd, emitRunStart, initEvents, runEnded } from "./core/events";
+import { EXIT_CODES } from "./api-runtime/outcome";
+import { registerManageCommand } from "./manage/command";
 
 let auth: Auth;
 
 // TODO: Do not hardcode this
 yargs.exitProcess(false);
 
-console.log(colors.yellow("Welcome to Agility CLI."));
+// The API commands keep stdout for their result, so `agility manage ... | jq` works.
+const API_COMMANDS = ["manage"];
+if (API_COMMANDS.indexOf(process.argv[2]) === -1) {
+  console.log(colors.yellow("Welcome to Agility CLI."));
+}
 
 // Default command - shows instructions when no command is provided
 yargs.command({
@@ -64,6 +71,9 @@ yargs.command({
     );
     console.log(
       colors.white("  workflowOperation - Perform workflow operations (publish, unpublish, approve, decline)")
+    );
+    console.log(
+      colors.white("  manage            - Call the Management API directly: agility manage <resource> <action>")
     );
     console.log(colors.white("\nFor more information, use: --help"));
     console.log("");
@@ -90,6 +100,9 @@ yargs.command({
     }
 
     setState(argv);
+    // PROD-3590: login is the browser sign-in, so --headless (which makes runs fail fast instead of
+    // opening one) must not stop it.
+    state.headless = false;
     auth = new Auth();
     const isAuthorized = await auth.init();
     if (!isAuthorized) {
@@ -154,15 +167,20 @@ yargs.command({
     state.isPull = true;
 
     auth = new Auth();
-    const isAuthorized = await auth.init();
+    // PROD-3590: a pull that can't authenticate or can't run as asked exits non-zero (4 and 2, as
+    // sync does), instead of returning and exiting 0 with nothing pulled.
+    const isAuthorized = await auth.init().catch((error: any) => {
+      console.log(colors.red(`\n❌ ${error?.message || error}`));
+      return false;
+    });
     if (!isAuthorized) {
-      return;
+      process.exit(EXIT_CODES[auth.failure]);
     }
 
     // Validate pull command requirements
     const isValidCommand = await auth.validateCommand("pull");
     if (!isValidCommand) {
-      return;
+      process.exit(EXIT_CODES[auth.failure]);
     }
 
     const pull = new Pull();
@@ -176,10 +194,11 @@ yargs.command({
   aliases: ["sync"],
   describe: "Push your instance using the new 2-pass dependency system.",
   builder: {
-    // Override targetGuid to be required for push
+    // targetGuid is required, but not via yargs demandOption (PROD-3590): a missing one then goes
+    // through validateCommand("push"), which exits 2 with a summary and run-end like any other
+    // can't-start case, and AGILITY_TARGET_GUID from .env applies.
     targetGuid: {
       describe: "Provide the target instance GUID to push your instance to.",
-      demandOption: true,
       type: "string",
     },
 
@@ -257,40 +276,83 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
 
   setState(argv);
 
+  const runStartedAt = new Date();
+
+  // PROD-3590: progress events for a hosted runner or UI. The file is started before anything can
+  // fail, so a reader always gets run-start and, unless the process is killed, run-end.
+  initEvents(state.events);
+  // run-start names the direction the run really writes in, so for reverse-sync it's emitted after
+  // enableReverseSync() swaps the pair (below). An abort before that still gets a run-end.
+  const startEvent = () =>
+    emitRunStart({
+      command: mode,
+      source: state.sourceGuid,
+      target: state.targetGuid,
+      cliVersion: resolveCliVersion(),
+      options: {
+        preflight: state.preflight === true,
+        overwrite: state.overwrite === true,
+        syncDeletes: state.syncDeletes === true,
+        elements: state.elements,
+        locales: state.locale,
+      },
+    });
+
+  // An abort with zero work done: write the summary and the last event, then exit with its own code
+  // (2 = the request can't run as given, 4 = authentication). PROD-2310: never exit 0 here.
+  const abort = (exitCode: number, reason: string): never => {
+    emitAbortSummary(state, reason, runStartedAt, exitCode);
+    emitRunEnd({ success: false, exitCode, operationErrors: [reason], elapsedMs: Date.now() - runStartedAt.getTime() });
+    process.exit(exitCode);
+  };
+
   // mark whether this invocation is a sync, a reverse sync, or a push
   if (mode === "reverse-sync") {
     try {
       enableReverseSync();
     } catch (error: any) {
       console.log(colors.red(`\n❌ ${error.message}`));
-      process.exit(1);
+      abort(EXIT_CODES.usage, error.message);
     }
   } else if (mode === "sync") {
     state.isSync = true;
   } else {
     state.isPush = true;
   }
-
-  const runStartedAt = new Date();
+  startEvent();
 
   auth = new Auth();
-  const isAuthorized = await auth.init();
+  let isAuthorized = false;
+  try {
+    isAuthorized = await auth.init();
+  } catch (error: any) {
+    // The browser sign-in times out by throwing; that's an auth failure too, not a crash.
+    console.log(colors.red(`\n❌ ${error?.message || error}`));
+  }
   if (!isAuthorized) {
-    // PROD-2310, same class as the precondition abort below: failing to authenticate is
-    // an abort with zero work done, not a successful no-op. Returning here exited 0, so a
-    // CI job with expired or wrong credentials went green having synced nothing.
-    emitAbortSummary(state, "Authentication failed — could not resolve API keys for the requested instances.", runStartedAt);
-    process.exit(1);
+    if (auth.failure === "usage") {
+      abort(
+        EXIT_CODES.usage,
+        "The sync can't run as asked — see the message above (for example, a requested locale the target doesn't have)."
+      );
+    }
+    if (auth.failure === "error") {
+      abort(
+        EXIT_CODES.error,
+        "Could not read the instances' API keys or locales — see the message above. It may be temporary."
+      );
+    }
+    abort(
+      EXIT_CODES.auth,
+      "Authentication failed — not logged in, the token was refused, or no access to one of the instances."
+    );
   }
 
   // Validate sync command requirements
   const isValidCommand = await auth.validateCommand("push");
   if (!isValidCommand) {
-    // PROD-2310: a failed precondition (e.g. a requested locale missing on the target)
-    // is an abort with zero work done — it must exit non-zero so CI can detect it,
-    // instead of returning silently with exit code 0.
-    emitAbortSummary(state, "Command validation failed — a precondition for this sync was not met.", runStartedAt);
-    process.exit(1);
+    // A failed precondition (e.g. a missing GUID), lost access, or an API error: auth.failure says which.
+    abort(EXIT_CODES[auth.failure], "Command validation failed — see the message above.");
   }
 
   const push = new Push();
@@ -299,15 +361,23 @@ async function runPushCommand(argv: any, mode: "push" | "sync" | "reverse-sync")
     // { success }, so a sync with failed items or failed auto-publish still exited 0.
     const result = await push.pushInstances();
     if (!result.success) {
-      process.exit(1);
+      // PROD-3590: keep a code pushInstances already set and reported (3 for preflight conflicts),
+      // so the process exit matches the summary and the run-end event.
+      process.exit(typeof process.exitCode === "number" && process.exitCode !== 0 ? process.exitCode : 1);
     }
-  } catch (error) {
+  } catch (error: any) {
     // PROD-2310: a hard-stop abort (e.g. model-validation failure) throws out of
     // pushInstances. The error is already logged inside pushInstances; exit non-zero
     // here rather than relying on unhandled-rejection behavior for the exit code.
+    // PROD-3590: a throw before pushInstances reached its own reporting (a failed pull, a missing
+    // GUID) has written no summary or run-end yet, so write them here.
+    if (!runEnded()) abort(EXIT_CODES.error, error?.message || String(error));
     process.exit(1);
   }
 }
+
+// Management API command - every SDK call as `agility manage <resource> <action>`
+registerManageCommand(yargs);
 
 // Workflow operation command - performs workflow operations on content/pages from existing mappings
 yargs.command({
