@@ -86,11 +86,13 @@ function targetPagePath(harness: SyncHarness): string {
   return path.join(harness.rootPath, harness.targetGuid, FIXTURE_LOCALE, "page", `${pageMapping.targetPageID}.json`);
 }
 
-async function verify(harness: SyncHarness): Promise<VerifyReport> {
+async function verify(harness: SyncHarness, reverse = false): Promise<VerifyReport> {
   return new Verify(
     {
-      sourceGuid: harness.sourceGuid,
-      targetGuid: harness.targetGuid,
+      // --reverse (PROD-3598): the target is the source of truth; the mapping pair stays as synced.
+      sourceGuid: reverse ? harness.targetGuid : harness.sourceGuid,
+      targetGuid: reverse ? harness.sourceGuid : harness.targetGuid,
+      mappingPair: reverse ? { sourceGuid: harness.sourceGuid, targetGuid: harness.targetGuid } : undefined,
       locales: [FIXTURE_LOCALE],
       models: "",
       pages: "",
@@ -167,5 +169,40 @@ describe("verify after a hermetic sync", () => {
   it("leaves the mapping files untouched", async () => {
     await verify(harness);
     expect(harness.readAllMappings()).toEqual(mappingsBefore);
+  });
+
+  describe("--reverse (PROD-3598)", () => {
+    it("passes over the same pair, reading the sync's own mapping files the other way round", async () => {
+      const report = await verify(harness, true);
+
+      expect(report.findings.filter((f) => f.severity === "failure")).toEqual([]);
+      expect(report.exitCode).toBe(EXIT_PASS);
+      expect(report).toMatchObject({ source: harness.targetGuid, target: harness.sourceGuid, reversed: true });
+      expect(report.totals.entities.zone).toMatchObject({ checked: 1, matched: 1 });
+      expect(report.totals.entities.content).toMatchObject({ checked: 2, matched: 2 });
+      expect(harness.readAllMappings()).toEqual(mappingsBefore);
+      expect(
+        fs.existsSync(path.join(harness.rootPath, "mappings", `${harness.targetGuid}-${harness.sourceGuid}`))
+      ).toBe(false);
+    });
+
+    it("treats the target's component order as the expected one", async () => {
+      const file = targetPagePath(harness);
+      const targetPage = JSON.parse(fs.readFileSync(file, "utf8"));
+      const zone = Object.keys(targetPage.zones)[0];
+      targetPage.zones[zone].reverse();
+      fs.writeFileSync(file, JSON.stringify(targetPage));
+
+      const forward = await verify(harness);
+      const reverse = await verify(harness, true);
+
+      const failure = (r: VerifyReport) => r.findings.filter((f) => f.severity === "failure");
+      expect(failure(reverse).map((f) => f.category)).toEqual(["componentOrderMismatch"]);
+      expect(reverse.exitCode).toBe(EXIT_DIFFERENCES);
+      // The same two sequences, with expected and actual changing places.
+      expect((failure(reverse)[0].expected as string[]).length).toBe(2);
+      expect(failure(reverse)[0].actual).toEqual([...(failure(reverse)[0].expected as string[])].reverse());
+      expect(failure(forward)[0].actual).toEqual([...(failure(forward)[0].expected as string[])].reverse());
+    });
   });
 });

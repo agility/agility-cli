@@ -179,7 +179,9 @@ async function checkStep(round, direction) {
   for (;;) {
     tries++;
     const suffix = tries === 1 ? "" : `-try${tries}`;
-    v = cli(`r${round}-verify${suffix}`, ["verify", ...pair]);
+    // After a reverse sync, B is the source of truth: verify B → A (PROD-3598). Forward, an item
+    // that failed to reach A would only be a warning ("extra on the target").
+    v = cli(`r${round}-verify${suffix}`, ["verify", ...pair, ...(direction === "A→B" ? [] : ["--reverse"])]);
     n = cli(`r${round}-noop${suffix}`, [cmd, ...pair, ...PLAN]);
     t = n.json?.preflight?.totals;
     const clean = v.exitCode === 0 && n.exitCode === 0 && !!t && !t.create && !t.update && !t.delete && !t.conflict;

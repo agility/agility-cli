@@ -9,7 +9,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { fileOperations } from "../../core/fileOperations";
+import { fileOperations, transposeMappingRecords } from "../../core/fileOperations";
 
 /** Mapping folder names as the mappers write them. Content and pages are per-locale. */
 export type MappingType =
@@ -197,8 +197,17 @@ export function mappingPairDirectory(rootPath: string, sourceGuid: string, targe
  * Read mappings through fileOperations.getMappingFile, but only when the mappings.json exists:
  * getMappingFile seeds an empty file when the folder exists without one, and verify must never
  * write to a mapping directory.
+ *
+ * `transpose` (PROD-3598, verify --reverse): sourceGuid / targetGuid still name the pair the files
+ * are stored under, and each record's source and target fields are swapped in memory, so the index
+ * reads original target → original source. The files are not touched.
  */
-export function createFileMappingReader(rootPath: string, sourceGuid: string, targetGuid: string): MappingReader {
+export function createFileMappingReader(
+  rootPath: string,
+  sourceGuid: string,
+  targetGuid: string,
+  options: { transpose?: boolean } = {}
+): MappingReader {
   const fileOps = new fileOperations(sourceGuid);
   const pairDir = mappingPairDirectory(rootPath, sourceGuid, targetGuid);
   return (type: MappingType, locale?: string) => {
@@ -208,6 +217,6 @@ export function createFileMappingReader(rootPath: string, sourceGuid: string, ta
     if (!Array.isArray(records)) {
       throw new Error(`Mapping file ${file} does not contain an array`);
     }
-    return records;
+    return options.transpose ? transposeMappingRecords(records) : records;
   };
 }

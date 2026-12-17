@@ -245,7 +245,7 @@ yargs.command({
 yargs.command({
   command: "verify",
   describe:
-    "Compare a synced target instance against its source (fresh full pull of both) and report every difference. Exit code 0 = match, 1 = differences found, 2 = could not verify. Never writes to either instance or to the mapping files.",
+    "Compare a synced target instance against its source (fresh full pull of both) and report every difference. Exit code 0 = match, 1 = differences found, 2 = could not verify. Never writes to either instance or to the mapping files. After a reverse-sync, add --reverse with the same GUIDs.",
   builder: {
     ...verifyArgs,
   },

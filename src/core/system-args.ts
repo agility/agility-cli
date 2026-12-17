@@ -250,12 +250,18 @@ export const verifyArgs = {
   sourceGuid: {
     ...systemArgs.sourceGuid,
     describe:
-      "The source instance GUID of the sync being verified. Required; falls back to AGILITY_GUID from .env.",
+      "The source instance GUID of the sync being verified. With --reverse, still the original sync's source. Required; falls back to AGILITY_GUID from .env.",
   },
   targetGuid: {
     ...systemArgs.targetGuid,
     describe:
-      "The target instance GUID of the sync being verified. Required; falls back to AGILITY_TARGET_GUID from .env.",
+      "The target instance GUID of the sync being verified. With --reverse, still the original sync's target. Required; falls back to AGILITY_TARGET_GUID from .env.",
+  },
+  reverse: {
+    describe:
+      "Verify a reverse-sync. Pass the same --sourceGuid / --targetGuid as the original sync (as reverse-sync takes them): the target is treated as the source of truth and the source is checked against it, using the original mapping files.",
+    type: "boolean" as const,
+    default: false,
   },
   locales: systemArgs.locales,
   channel: {
@@ -280,7 +286,7 @@ export const verifyArgs = {
   jsonSummary: {
     ...systemArgs.jsonSummary,
     describe:
-      "Write the full verify report (every finding, per-locale counts, timings) as JSON to this path. Defaults to agility-files/logs/verify-<source>-<target>-<timestamp>.json.",
+      "Write the full verify report (every finding, per-locale counts, timings) as JSON to this path. Defaults to agility-files/logs/verify-<source>-<target>-<timestamp>.json (verify-reverse-... with --reverse).",
   },
 };
 

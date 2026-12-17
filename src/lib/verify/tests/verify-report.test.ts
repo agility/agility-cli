@@ -185,6 +185,57 @@ describe("writeVerifyReport / defaultReportPath", () => {
   });
 });
 
+describe("reverse runs (PROD-3598)", () => {
+  const mappingPair = { sourceGuid: "a", targetGuid: "b" };
+
+  it("marks the report as reversed and names the original pair", () => {
+    const report = buildVerifyReport({
+      source: "b",
+      target: "a",
+      mappingPair,
+      options: OPTIONS,
+      collector: new FindingCollector(),
+      run: emptyRunInfo(),
+    });
+    expect(report).toMatchObject({ source: "b", target: "a", reversed: true, mappingPair });
+
+    const error = buildErrorReport({
+      source: "b",
+      target: "a",
+      mappingPair,
+      options: OPTIONS,
+      error: "x",
+      run: emptyRunInfo(),
+    });
+    expect(error).toMatchObject({ reversed: true, mappingPair });
+  });
+
+  it("names the default report after the original pair, marked reverse", () => {
+    expect(defaultReportPath("agility-files", "a", "b", new Date("2026-10-07T12:00:00.000Z"), true)).toBe(
+      path.join("agility-files", "logs", "verify-reverse-a-b-2026-10-07T12-00-00-000Z.json")
+    );
+  });
+
+  it("prints which instance is the source of truth", () => {
+    const lines: string[] = [];
+    printVerifyReport(
+      buildVerifyReport({
+        source: "b",
+        target: "a",
+        mappingPair,
+        options: OPTIONS,
+        collector: new FindingCollector(),
+        run: emptyRunInfo(),
+      }),
+      { log: (l) => lines.push(l.replace(/\x1b\[[0-9;]*m/g, "")) }
+    );
+    const text = lines.join("\n");
+    expect(text).toContain("Verify (reverse): b → a");
+    expect(text).toContain("b is the source of truth");
+    expect(text).toContain("mappings/a-b");
+  });
+});
+
 describe("printVerifyReport", () => {
   it("prints a table per locale, capped details with links, and a verdict line", () => {
     const collector = new FindingCollector();

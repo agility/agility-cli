@@ -735,6 +735,7 @@ Pass the **same** `--sourceGuid` / `--targetGuid` you used for the forward `sync
 - Sync never deletes. Items that exist only in the source are left alone.
 - Do not run a forward `sync` and a `reverse-sync` against the same pair at the same time. Both rewrite the same mapping files and will clobber each other.
 - Run `reverse-sync --preflight` first, review the report, then run for real.
+- To check the result, run `verify --reverse` with the same GUIDs ([Verify after a reverse sync](#verify-after-a-reverse-sync)). A plain `verify` checks the forward direction.
 
 ```bash
 # Forward sync A → B
@@ -750,10 +751,10 @@ agility reverse-sync --sourceGuid A --targetGuid B --locales en-us
 Compare a synced target instance against its source and report every difference, independent of the sync's own logs and change tracking.
 
 ```bash
-agility verify --sourceGuid <source> --targetGuid <target> [--locales en-us,fr-ca] [--channel website] [--models ...] [--pages ...] [--containers ...] [--jsonSummary <path>]
+agility verify --sourceGuid <source> --targetGuid <target> [--reverse] [--locales en-us,fr-ca] [--channel website] [--models ...] [--pages ...] [--containers ...] [--jsonSummary <path>]
 ```
 
-Use the same `--sourceGuid` / `--targetGuid` as the forward `sync`. Verify never writes to either instance or to the mapping files.
+Use the same `--sourceGuid` / `--targetGuid` as the forward `sync`. Verify never writes to either instance or to the mapping files. To check a `reverse-sync`, add `--reverse` ([Verify after a reverse sync](#verify-after-a-reverse-sync)).
 
 #### What it does
 
@@ -786,6 +787,22 @@ agility sync --sourceGuid A --targetGuid B --locales en-us --preflight
 agility sync --sourceGuid A --targetGuid B --locales en-us
 agility verify --sourceGuid A --targetGuid B --locales en-us
 ```
+
+#### Verify after a reverse sync
+
+After a `reverse-sync`, run `verify` with `--reverse` and the **same** `--sourceGuid` / `--targetGuid` as the original sync, exactly as `reverse-sync` takes them:
+
+```bash
+agility reverse-sync --sourceGuid A --targetGuid B --locales en-us
+agility verify --reverse --sourceGuid A --targetGuid B --locales en-us
+```
+
+- The original target (B) is the source of truth, and the original source (A) is checked against it. In the findings, "source" means B and "target" means A. The console header and the report say so.
+- It reads the mapping files in `agility-files/mappings/A-B/`, the folder the original sync wrote, and doesn't change them.
+- Something that exists only on A is a warning, since a reverse sync never touches it. Something added on B that didn't reach A is a failure.
+- The report has `"reversed": true` and `"mappingPair"` (the original pair), with `"source"` and `"target"` set to the direction compared. Without `--jsonSummary` it is written to `agility-files/logs/verify-reverse-{source}-{target}-{timestamp}.json`.
+
+Don't swap the GUIDs instead: there are no mapping files for the swapped pair, so verify stops with exit code `2`. A plain `verify` (no `--reverse`) after a reverse sync checks A → B, and reports everything that exists only on A as a failure.
 
 ## File Structure
 
