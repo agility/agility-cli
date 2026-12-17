@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { changedSnapshots, runVerifyCommand, STATUS_TIMEOUT_MS, Verify, VerifyDeps, VerifyOptions } from "../verify";
 import { resetState, setState, state } from "../state";
+import { fileOperations } from "../fileOperations";
 import { EXIT_CANNOT_VERIFY, EXIT_DIFFERENCES, EXIT_PASS, VerifyReport } from "../../lib/verify/verify-report";
 import { emptySide } from "../../lib/verify/tests/fixtures";
 import { SideEntities } from "../../lib/verify/verify-context";
@@ -489,9 +490,64 @@ describe("runVerifyCommand", () => {
       mappingPair: { sourceGuid: SRC, targetGuid: TGT },
       locales: ["en-us"],
     });
-    // State is not swapped: auth and the pull see the pair as passed.
-    expect(state.sourceGuid).toBe(SRC);
-    expect(state.targetGuid).toBe(TGT);
+    // State is what reverse-sync runs in, so auth picks the locales from the original target and a
+    // scope's mappers read mappings/{SRC}-{TGT} transposed.
+    expect(state).toMatchObject({
+      sourceGuid: TGT,
+      targetGuid: SRC,
+      reverseSync: true,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
+    });
+    expect(state.isSync).toBeFalsy();
+  });
+
+  it("with --reverse, state is swapped before auth runs, as reverse-sync does", async () => {
+    let seenByAuth: any;
+    await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true },
+      {
+        createAuth: () => ({
+          init: async () => {
+            seenByAuth = { source: state.sourceGuid, target: state.targetGuid };
+            return true;
+          },
+          validateCommand: async () => true,
+        }),
+        createVerify: () => ({ run: async () => passingReport }),
+        log: () => {},
+      }
+    );
+    expect(seenByAuth).toEqual({ source: TGT, target: SRC });
+  });
+
+  it("with --reverse, a scope's mappers read the original pair's files and create no swapped folder", async () => {
+    await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true },
+      { createAuth: okAuth, createVerify: () => ({ run: async () => passingReport }), log: () => {} }
+    );
+    // The command's rootPath is ./agility-files.
+    writeJson(path.join(root, "agility-files", "mappings", `${SRC}-${TGT}`, "models", "mappings.json"), [
+      { sourceID: 1, targetID: 11, sourceReferenceName: "Post", targetReferenceName: "Post" },
+    ]);
+    // What ModelDependencyTreeBuilder and the scope resolvers do: a mapper for (source, target) of the run.
+    const records = new fileOperations(state.sourceGuid).getMappingFile("models", state.sourceGuid, state.targetGuid);
+    expect(records).toEqual([{ targetID: 1, sourceID: 11, targetReferenceName: "Post", sourceReferenceName: "Post" }]);
+    expect(fs.existsSync(path.join(root, "agility-files", "mappings", `${TGT}-${SRC}`))).toBe(false);
+  });
+
+  it("an abort with --reverse still reports the direction", async () => {
+    const lines: string[] = [];
+    const code = await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true, jsonSummary: "out.json" },
+      { createAuth: () => ({ init: async () => false, validateCommand: async () => true }), log: (l) => lines.push(l) }
+    );
+    expect(code).toBe(EXIT_CANNOT_VERIFY);
+    expect(JSON.parse(fs.readFileSync(path.join(root, "out.json"), "utf8"))).toMatchObject({
+      source: TGT,
+      target: SRC,
+      reversed: true,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
+    });
   });
 
   it("leaves the channel unset when --channel is not passed (every channel is verified)", async () => {

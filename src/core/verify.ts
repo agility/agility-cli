@@ -541,17 +541,26 @@ function defaultReportPathFor(options: VerifyOptions, startedAt: Date): string {
 }
 
 /**
- * State keeps the pair as the user passed it (the original sync pair): auth and the pull treat both
- * instances alike. Only the comparison has a direction, and --reverse flips it here.
+ * Put state in the shape reverse-sync runs in (PROD-3598): the guids swapped, the original pair kept
+ * as `mappingPair`. Everything after this then resolves as it did for the reverse-sync being
+ * verified: auth takes the locales from the original target, and a --models / --containers scope
+ * reads the original mapping folder, transposed by fileOperations. Unlike enableReverseSync() it
+ * does not mark the run as a sync, and it tolerates a missing guid (the caller reports that).
  */
-function optionsFromState(channel: string | undefined, reverse: boolean): VerifyOptions {
-  const sourceGuid = reverse ? state.targetGuid : state.sourceGuid;
-  const targetGuid = reverse ? state.sourceGuid : state.targetGuid;
+function enterReverseState(): void {
+  if (state.reverseSync) return;
+  state.mappingPair = { sourceGuid: state.sourceGuid, targetGuid: state.targetGuid };
+  state.sourceGuid = state.mappingPair.targetGuid;
+  state.targetGuid = state.mappingPair.sourceGuid;
+  state.reverseSync = true;
+}
+
+function optionsFromState(channel: string | undefined): VerifyOptions {
   return {
-    sourceGuid,
-    targetGuid,
-    mappingPair: reverse ? { sourceGuid: state.sourceGuid, targetGuid: state.targetGuid } : undefined,
-    locales: (state.guidLocaleMap.get(sourceGuid) || state.locale || []).slice(),
+    sourceGuid: state.sourceGuid,
+    targetGuid: state.targetGuid,
+    mappingPair: state.reverseSync && state.mappingPair ? { ...state.mappingPair } : undefined,
+    locales: (state.guidLocaleMap.get(state.sourceGuid) || state.locale || []).slice(),
     channel: channel ? String(channel) : undefined,
     models: state.models || "",
     pages: state.pages || "",
@@ -582,7 +591,8 @@ export async function runVerifyCommand(argv: any, deps: VerifyCommandDeps = {}):
   const reverse = argv.reverse === true;
 
   const abort = (reason: string): number => {
-    const options = optionsFromState(explicitChannel, reverse);
+    if (reverse) enterReverseState();
+    const options = optionsFromState(explicitChannel);
     const report = buildErrorReport({
       source: options.sourceGuid,
       target: options.targetGuid,
@@ -602,6 +612,8 @@ export async function runVerifyCommand(argv: any, deps: VerifyCommandDeps = {}):
   } catch (error: any) {
     return abort(error?.message || String(error));
   }
+  // Before auth, as reverse-sync does: auth resolves the locales from state.sourceGuid.
+  if (reverse) enterReverseState();
 
   if (!state.sourceGuid || !state.targetGuid) {
     return abort("verify requires both --sourceGuid and --targetGuid (or AGILITY_GUID / AGILITY_TARGET_GUID in .env)");
@@ -622,7 +634,7 @@ export async function runVerifyCommand(argv: any, deps: VerifyCommandDeps = {}):
     return abort(`Authentication failed: ${error?.message || error}`);
   }
 
-  const options = optionsFromState(explicitChannel, reverse);
+  const options = optionsFromState(explicitChannel);
   const verify = deps.createVerify ? deps.createVerify(options) : new Verify(options);
   const report = await verify.run();
   return report.exitCode;
