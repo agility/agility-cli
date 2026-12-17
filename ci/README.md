@@ -74,7 +74,8 @@ every sync it checks:
   from what it recorded at the last sync (PROD-3078); overwriting them without `--overwrite` fails;
 - **resolve:** when the sync kept such edits, the same sync with `--overwrite` settles them, as an
   editor would, before the checks below;
-- **verify:** `agility verify` finds no differences. A verify that finds some is tried once more a
+- **verify:** `agility verify` finds no differences (`verify --reverse` after a `reverse-sync`, so
+  the instance that was synced from is the one checked against). A verify that finds some is tried once more a
   minute later, because the Fetch API it reads lags behind saves (a model field rename most of all);
 - **noop:** a `--preflight` in the same direction plans no creates, updates, deletes or conflicts;
 - **apply:** the change itself could be made.

@@ -15,6 +15,11 @@
  *  4. Per-locale checks, aggregate, console report + JSON report, exit code.
  *
  * Exit codes: 0 pass, 1 differences found, 2 could not verify.
+ *
+ * --reverse (PROD-3598) verifies a reverse-sync. The command takes the original sync pair, as
+ * reverse-sync does; the run then compares original target (source of truth) → original source,
+ * reading the original `mappings/{source}-{target}` folder with each record's sides swapped in
+ * memory. The checks themselves do not know about direction.
  */
 import * as fs from "fs";
 import ansiColors from "ansi-colors";
@@ -35,6 +40,7 @@ import {
   mappingPairDirectory,
   MappingIndex,
 } from "../lib/verify/mapping-index";
+import { MappingPair } from "../lib/verify/verify-report";
 import {
   createVerifyContext,
   findUnreadableCacheFiles,
@@ -72,11 +78,25 @@ export const STATUS_POLL_MS = 5000;
 const STATUS_MODES: FetchApiSyncMode[] = ["preview", "fetch"];
 
 /** A condition under which verify cannot produce a verdict — always exit 2. */
-export class VerifyAbort extends Error {}
+export class VerifyAbort extends Error {
+  constructor(message: string) {
+    super(message);
+    // The build targets ES5, where a subclass of Error loses its prototype: without this,
+    // `instanceof VerifyAbort` is false and every abort reads "Unexpected error while verifying: ...".
+    Object.setPrototypeOf(this, VerifyAbort.prototype);
+  }
+}
 
 export interface VerifyOptions {
+  /** The instance treated as the source of truth (for a reverse run: the original sync's target). */
   sourceGuid: string;
+  /** The instance checked against it (for a reverse run: the original sync's source). */
   targetGuid: string;
+  /**
+   * Set for a reverse run (PROD-3598): the original sync pair. The mapping files are read from its
+   * folder and transposed, so they line up with sourceGuid → targetGuid above.
+   */
+  mappingPair?: MappingPair;
   locales: string[];
   /** Restrict sitemap checks to this channel; undefined = every channel. */
   channel?: string;
@@ -173,6 +193,7 @@ export class Verify {
       report = buildVerifyReport({
         source: this.options.sourceGuid,
         target: this.options.targetGuid,
+        mappingPair: this.options.mappingPair,
         options: this.optionsSummary,
         collector,
         run,
@@ -184,6 +205,7 @@ export class Verify {
       report = buildErrorReport({
         source: this.options.sourceGuid,
         target: this.options.targetGuid,
+        mappingPair: this.options.mappingPair,
         options: this.optionsSummary,
         error: message,
         run,
@@ -217,8 +239,7 @@ export class Verify {
         );
       }
     }
-    const reportPath =
-      this.options.jsonSummary || defaultReportPath(this.options.rootPath, sourceGuid, targetGuid, startedAt);
+    const reportPath = this.options.jsonSummary || defaultReportPathFor(this.options, startedAt);
     const written = writeVerifyReport(reportPath, report);
     if (this.deps.print) {
       this.deps.log(
@@ -392,11 +413,26 @@ export class Verify {
   }
 
   private loadMappings(): MappingIndex {
-    const { rootPath, sourceGuid, targetGuid, locales } = this.options;
+    const { rootPath, locales, mappingPair } = this.options;
+    const reverse = !!mappingPair;
+    // The pair the files are stored under: the original sync pair, whichever way this run compares.
+    const { sourceGuid, targetGuid } = mappingPair ?? this.options;
     const pairDir = mappingPairDirectory(rootPath, sourceGuid, targetGuid);
     if (!fs.existsSync(pairDir)) {
+      const oppositeExists = fs.existsSync(mappingPairDirectory(rootPath, targetGuid, sourceGuid));
+      if (reverse) {
+        throw new VerifyAbort(
+          `No mapping files for the original sync ${sourceGuid} → ${targetGuid} (expected ${pairDir}). ` +
+            (oppositeExists
+              ? `Mapping files exist for ${targetGuid} → ${sourceGuid}: --reverse takes the original sync's --sourceGuid / --targetGuid, so swap them back.`
+              : `--reverse takes the same --sourceGuid / --targetGuid as the original sync. Run that sync first.`)
+        );
+      }
       throw new VerifyAbort(
-        `No mapping files for ${sourceGuid} → ${targetGuid} (expected ${pairDir}). Run a sync first.`
+        `No mapping files for ${sourceGuid} → ${targetGuid} (expected ${pairDir}). ` +
+          (oppositeExists
+            ? `Mapping files exist for ${targetGuid} → ${sourceGuid}: to verify a reverse-sync, pass that original pair with --reverse.`
+            : `Run a sync first.`)
       );
     }
     const missingLocales = locales.filter((locale) => !fs.existsSync(path.join(pairDir, locale)));
@@ -406,7 +442,10 @@ export class Verify {
       );
     }
     try {
-      return buildMappingIndex(createFileMappingReader(rootPath, sourceGuid, targetGuid), locales);
+      return buildMappingIndex(
+        createFileMappingReader(rootPath, sourceGuid, targetGuid, { transpose: reverse }),
+        locales
+      );
     } catch (error: any) {
       throw new VerifyAbort(`Could not read the mapping files in ${pairDir}: ${error?.message || error}`);
     }
@@ -496,10 +535,38 @@ export interface VerifyCommandDeps {
   log?: (line: string) => void;
 }
 
+/** The default report path of a run: named after the pair as the user passed it. */
+function defaultReportPathFor(options: VerifyOptions, startedAt: Date): string {
+  const pair = options.mappingPair ?? options;
+  return defaultReportPath(
+    options.rootPath,
+    pair.sourceGuid || "unknown",
+    pair.targetGuid || "unknown",
+    startedAt,
+    !!options.mappingPair
+  );
+}
+
+/**
+ * Put state in the shape reverse-sync runs in (PROD-3598): the guids swapped, the original pair kept
+ * as `mappingPair`. Everything after this then resolves as it did for the reverse-sync being
+ * verified: auth takes the locales from the original target, and a --models / --containers scope
+ * reads the original mapping folder, transposed by fileOperations. Unlike enableReverseSync() it
+ * does not mark the run as a sync, and it tolerates a missing guid (the caller reports that).
+ */
+function enterReverseState(): void {
+  if (state.reverseSync) return;
+  state.mappingPair = { sourceGuid: state.sourceGuid, targetGuid: state.targetGuid };
+  state.sourceGuid = state.mappingPair.targetGuid;
+  state.targetGuid = state.mappingPair.sourceGuid;
+  state.reverseSync = true;
+}
+
 function optionsFromState(channel: string | undefined): VerifyOptions {
   return {
     sourceGuid: state.sourceGuid,
     targetGuid: state.targetGuid,
+    mappingPair: state.reverseSync && state.mappingPair ? { ...state.mappingPair } : undefined,
     locales: (state.guidLocaleMap.get(state.sourceGuid) || state.locale || []).slice(),
     channel: channel ? String(channel) : undefined,
     models: state.models || "",
@@ -528,19 +595,21 @@ export async function runVerifyCommand(argv: any, deps: VerifyCommandDeps = {}):
   // --channel has no default for verify: unset means "every channel".
   const explicitChannel: string | undefined = argv.channel ? String(argv.channel) : undefined;
 
+  const reverse = argv.reverse === true;
+
   const abort = (reason: string): number => {
+    if (reverse) enterReverseState();
     const options = optionsFromState(explicitChannel);
     const report = buildErrorReport({
-      source: state.sourceGuid,
-      target: state.targetGuid,
+      source: options.sourceGuid,
+      target: options.targetGuid,
+      mappingPair: options.mappingPair,
       options: new Verify(options).optionsSummary,
       error: reason,
       run: emptyRunInfo(startedAt),
     });
     printVerifyReport(report, { log });
-    const reportPath =
-      options.jsonSummary ||
-      defaultReportPath(state.rootPath, state.sourceGuid || "unknown", state.targetGuid || "unknown", startedAt);
+    const reportPath = options.jsonSummary || defaultReportPathFor(options, startedAt);
     writeVerifyReport(reportPath, report);
     return EXIT_CANNOT_VERIFY;
   };
@@ -550,6 +619,8 @@ export async function runVerifyCommand(argv: any, deps: VerifyCommandDeps = {}):
   } catch (error: any) {
     return abort(error?.message || String(error));
   }
+  // Before auth, as reverse-sync does: auth resolves the locales from state.sourceGuid.
+  if (reverse) enterReverseState();
 
   if (!state.sourceGuid || !state.targetGuid) {
     return abort("verify requires both --sourceGuid and --targetGuid (or AGILITY_GUID / AGILITY_TARGET_GUID in .env)");

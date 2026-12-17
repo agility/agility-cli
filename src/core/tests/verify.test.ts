@@ -7,6 +7,7 @@ import * as os from "os";
 import * as path from "path";
 import { changedSnapshots, runVerifyCommand, STATUS_TIMEOUT_MS, Verify, VerifyDeps, VerifyOptions } from "../verify";
 import { resetState, setState, state } from "../state";
+import { fileOperations } from "../fileOperations";
 import { EXIT_CANNOT_VERIFY, EXIT_DIFFERENCES, EXIT_PASS, VerifyReport } from "../../lib/verify/verify-report";
 import { emptySide } from "../../lib/verify/tests/fixtures";
 import { SideEntities } from "../../lib/verify/verify-context";
@@ -165,6 +166,127 @@ describe("exit codes", () => {
     fs.mkdirSync(path.join(dir, `${SRC}-${TGT}`, "containers"));
     await new Verify(options(), deps()).run();
     expect(snapshot()).toBe(JSON.stringify([...JSON.parse(before), `${SRC}-${TGT}/containers`].sort()));
+  });
+});
+
+describe("--reverse (PROD-3598)", () => {
+  /** A reverse run as runVerifyCommand builds it: B is the source of truth, the mapping pair stays A-B. */
+  const reverseOptions = (overrides: Partial<VerifyOptions> = {}) =>
+    options({ sourceGuid: TGT, targetGuid: SRC, mappingPair: { sourceGuid: SRC, targetGuid: TGT }, ...overrides });
+
+  /** Both sides in sync, plus whatever each side has on its own. */
+  function withExtras(extra: { onA?: any[]; onB?: any[] }): Partial<VerifyDeps> {
+    const data: Record<string, SideEntities> = {
+      [SRC]: emptySide({ models: [POST], content: [item(5, "Hello"), ...(extra.onA ?? [])] }),
+      [TGT]: emptySide({ models: [POST_T], content: [item(55, "Hello"), ...(extra.onB ?? [])] }),
+    };
+    return { loadSide: async (guid: string) => data[guid] };
+  }
+
+  it("passes on a synced pair and reports the direction it compared", async () => {
+    const report = await new Verify(reverseOptions(), deps()).run();
+    expect(report.exitCode).toBe(EXIT_PASS);
+    expect(report).toMatchObject({
+      source: TGT,
+      target: SRC,
+      reversed: true,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
+    });
+    expect(report.totals.entities.content).toMatchObject({ checked: 1, matched: 1 });
+  });
+
+  it("a forward report carries no reverse fields", async () => {
+    const report = await new Verify(options(), deps()).run();
+    expect(report).not.toHaveProperty("reversed");
+    expect(report).not.toHaveProperty("mappingPair");
+  });
+
+  it("an item that exists only on the original source is a warning, not unmapped", async () => {
+    const onlyOnA = withExtras({ onA: [item(6, "Only on A")] });
+
+    // Forward, the same state fails: that item was never synced to B.
+    const forward = await new Verify(options(), deps(onlyOnA)).run();
+    expect(forward.exitCode).toBe(EXIT_DIFFERENCES);
+    expect(forward.findings).toContainEqual(expect.objectContaining({ category: "unmapped", sourceID: 6 }));
+
+    const reverse = await new Verify(reverseOptions(), deps(onlyOnA)).run();
+    expect(reverse.exitCode).toBe(EXIT_PASS);
+    expect(reverse.findings.filter((f) => f.severity !== "warning")).toEqual([]);
+    expect(reverse.findings).toContainEqual(
+      expect.objectContaining({ category: "extraInTarget", severity: "warning", targetID: 6 })
+    );
+  });
+
+  it("an item added on the original target and not synced back is missing on the original source", async () => {
+    const report = await new Verify(reverseOptions(), deps(withExtras({ onB: [item(56, "New on B")] }))).run();
+    expect(report.exitCode).toBe(EXIT_DIFFERENCES);
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({ category: "unmapped", severity: "failure", sourceID: 56, targetID: null })
+    );
+  });
+
+  it("a field that differs is reported with the original target's value as expected", async () => {
+    const report = await new Verify(reverseOptions(), deps({}, "Edited on B")).run();
+    expect(report.exitCode).toBe(EXIT_DIFFERENCES);
+    expect(report.findings).toEqual([
+      expect.objectContaining({
+        category: "fieldMismatch",
+        sourceID: 55,
+        targetID: 5,
+        expected: "Edited on B",
+        actual: "Hello",
+      }),
+    ]);
+  });
+
+  it("one original-source item mapped to two original-target items is a duplicate target in reverse", async () => {
+    writeJson(path.join(root, "mappings", `${SRC}-${TGT}`, LOCALE, "item", "mappings.json"), [
+      { sourceContentID: 5, targetContentID: 55 },
+      { sourceContentID: 5, targetContentID: 56 },
+    ]);
+    const report = await new Verify(reverseOptions(), deps(withExtras({ onB: [item(56, "Hello")] }))).run();
+    expect(report.exitCode).toBe(EXIT_DIFFERENCES);
+    expect(report.findings.map((f) => f.category)).toContain("duplicateTarget");
+  });
+
+  it("reads the original pair's folder, creates no swapped folder and writes nothing", async () => {
+    const dir = path.join(root, "mappings");
+    const snapshot = () =>
+      (fs.readdirSync(dir, { recursive: true } as any) as string[]).sort().map((rel) => {
+        const full = path.join(dir, rel);
+        return fs.statSync(full).isFile() ? `${rel}=${fs.readFileSync(full, "utf8")}` : rel;
+      });
+    const before = snapshot();
+    await new Verify(reverseOptions(), deps()).run();
+    expect(snapshot()).toEqual(before);
+    expect(fs.existsSync(path.join(dir, `${TGT}-${SRC}`))).toBe(false);
+  });
+
+  it("names the default report file verify-reverse-{original pair}", async () => {
+    await new Verify(reverseOptions({ jsonSummary: "" }), deps()).run();
+    expect(fs.readdirSync(path.join(root, "logs"))).toEqual([
+      expect.stringMatching(new RegExp(`^verify-reverse-${SRC}-${TGT}-.*\\.json$`)),
+    ]);
+  });
+
+  it("2 when the original pair has no mapping files", async () => {
+    fs.rmSync(path.join(root, "mappings"), { recursive: true });
+    const report = await new Verify(reverseOptions(), deps()).run();
+    expect(report.exitCode).toBe(EXIT_CANNOT_VERIFY);
+    expect(report.error).toMatch(/original sync/);
+    expect(report).toMatchObject({ reversed: true, source: TGT, target: SRC });
+  });
+
+  it("2 with a hint when --reverse is passed with the guids already swapped", async () => {
+    const report = await new Verify(options({ mappingPair: { sourceGuid: TGT, targetGuid: SRC } }), deps()).run();
+    expect(report.exitCode).toBe(EXIT_CANNOT_VERIFY);
+    expect(report.error).toMatch(/swap them back/);
+  });
+
+  it("2 with a pointer to --reverse when the guids are swapped without it", async () => {
+    const report = await new Verify(options({ sourceGuid: TGT, targetGuid: SRC }), deps()).run();
+    expect(report.exitCode).toBe(EXIT_CANNOT_VERIFY);
+    expect(report.error).toMatch(/--reverse/);
   });
 });
 
@@ -346,6 +468,85 @@ describe("runVerifyCommand", () => {
       containers: "",
       jsonSummary: "out.json",
       rootPath: "agility-files",
+    });
+  });
+
+  it("with --reverse, keeps the pair for the mappings and flips the direction compared", async () => {
+    let received: VerifyOptions | undefined;
+    await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true },
+      {
+        createAuth: okAuth,
+        createVerify: (opts) => {
+          received = opts;
+          return { run: async () => passingReport };
+        },
+        log: () => {},
+      }
+    );
+    expect(received).toMatchObject({
+      sourceGuid: TGT,
+      targetGuid: SRC,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
+      locales: ["en-us"],
+    });
+    // State is what reverse-sync runs in, so auth picks the locales from the original target and a
+    // scope's mappers read mappings/{SRC}-{TGT} transposed.
+    expect(state).toMatchObject({
+      sourceGuid: TGT,
+      targetGuid: SRC,
+      reverseSync: true,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
+    });
+    expect(state.isSync).toBeFalsy();
+  });
+
+  it("with --reverse, state is swapped before auth runs, as reverse-sync does", async () => {
+    let seenByAuth: any;
+    await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true },
+      {
+        createAuth: () => ({
+          init: async () => {
+            seenByAuth = { source: state.sourceGuid, target: state.targetGuid };
+            return true;
+          },
+          validateCommand: async () => true,
+        }),
+        createVerify: () => ({ run: async () => passingReport }),
+        log: () => {},
+      }
+    );
+    expect(seenByAuth).toEqual({ source: TGT, target: SRC });
+  });
+
+  it("with --reverse, a scope's mappers read the original pair's files and create no swapped folder", async () => {
+    await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true },
+      { createAuth: okAuth, createVerify: () => ({ run: async () => passingReport }), log: () => {} }
+    );
+    // The command's rootPath is ./agility-files.
+    writeJson(path.join(root, "agility-files", "mappings", `${SRC}-${TGT}`, "models", "mappings.json"), [
+      { sourceID: 1, targetID: 11, sourceReferenceName: "Post", targetReferenceName: "Post" },
+    ]);
+    // What ModelDependencyTreeBuilder and the scope resolvers do: a mapper for (source, target) of the run.
+    const records = new fileOperations(state.sourceGuid).getMappingFile("models", state.sourceGuid, state.targetGuid);
+    expect(records).toEqual([{ targetID: 1, sourceID: 11, targetReferenceName: "Post", sourceReferenceName: "Post" }]);
+    expect(fs.existsSync(path.join(root, "agility-files", "mappings", `${TGT}-${SRC}`))).toBe(false);
+  });
+
+  it("an abort with --reverse still reports the direction", async () => {
+    const lines: string[] = [];
+    const code = await runVerifyCommand(
+      { sourceGuid: SRC, targetGuid: TGT, locales: "en-us", reverse: true, jsonSummary: "out.json" },
+      { createAuth: () => ({ init: async () => false, validateCommand: async () => true }), log: (l) => lines.push(l) }
+    );
+    expect(code).toBe(EXIT_CANNOT_VERIFY);
+    expect(JSON.parse(fs.readFileSync(path.join(root, "out.json"), "utf8"))).toMatchObject({
+      source: TGT,
+      target: SRC,
+      reversed: true,
+      mappingPair: { sourceGuid: SRC, targetGuid: TGT },
     });
   });
 

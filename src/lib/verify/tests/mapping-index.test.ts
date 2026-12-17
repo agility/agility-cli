@@ -143,6 +143,28 @@ describe("createFileMappingReader", () => {
     expect(read("item", "en-us")).toEqual([]);
   });
 
+  it("transposes each record in memory for a reverse run and leaves the file as it was (PROD-3598)", () => {
+    const pair = path.join(root, "mappings", "a-b");
+    const file = path.join(pair, "en-us", "item", "mappings.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const onDisk = JSON.stringify([{ sourceGuid: "a", targetGuid: "b", sourceContentID: 1, targetContentID: 2 }]);
+    fs.writeFileSync(file, onDisk);
+    fs.mkdirSync(path.join(pair, "containers"), { recursive: true });
+
+    const read = createFileMappingReader(root, "a", "b", { transpose: true });
+
+    expect(read("item", "en-us")).toEqual([
+      { sourceGuid: "b", targetGuid: "a", sourceContentID: 2, targetContentID: 1 },
+    ]);
+    expect(read("containers")).toEqual([]);
+    expect(fs.readFileSync(file, "utf8")).toBe(onDisk);
+    expect(fs.existsSync(path.join(pair, "containers", "mappings.json"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "mappings", "b-a"))).toBe(false);
+
+    const index = buildMappingIndex(read, ["en-us"]);
+    expect(index.byLocale.get("en-us")!.content.target(2)).toBe(1);
+  });
+
   it("throws on a malformed mapping file", () => {
     const dir = path.join(root, "mappings", "a-b", "models");
     fs.mkdirSync(dir, { recursive: true });

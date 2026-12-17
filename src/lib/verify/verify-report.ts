@@ -173,8 +173,14 @@ export interface VerifyReport {
   exitCode: number;
   /** Set when exitCode is 2: why the run could not verify. */
   error?: string;
+  /** The instance treated as the source of truth. With --reverse this is the original sync's target. */
   source: string;
+  /** The instance checked against `source`. With --reverse this is the original sync's source. */
   target: string;
+  /** Present (true) when the run used --reverse (PROD-3598). */
+  reversed?: boolean;
+  /** With --reverse: the original sync pair, which names the mapping folder that was read. */
+  mappingPair?: MappingPair;
   options: VerifyOptionsSummary;
   totals: SeverityCounts & {
     byCategory: Record<string, number>;
@@ -184,6 +190,16 @@ export interface VerifyReport {
   findings: Finding[];
   /** Everything that differs between two otherwise-identical runs. Drop this for golden files. */
   run: VerifyRunInfo;
+}
+
+export interface MappingPair {
+  sourceGuid: string;
+  targetGuid: string;
+}
+
+/** The report fields that say a run was reversed; nothing for a forward run. */
+function reverseFields(mappingPair: MappingPair | undefined): Pick<VerifyReport, "reversed" | "mappingPair"> {
+  return mappingPair ? { reversed: true, mappingPair: { ...mappingPair } } : {};
 }
 
 /** Stable ordering, so two runs over the same data produce byte-identical findings. */
@@ -218,6 +234,8 @@ export function emptyRunInfo(startedAt: Date = new Date()): VerifyRunInfo {
 export function buildVerifyReport(input: {
   source: string;
   target: string;
+  /** Set for a --reverse run: the original sync pair. */
+  mappingPair?: MappingPair;
   options: VerifyOptionsSummary;
   collector: FindingCollector;
   run: VerifyRunInfo;
@@ -255,6 +273,7 @@ export function buildVerifyReport(input: {
     exitCode,
     source: input.source,
     target: input.target,
+    ...reverseFields(input.mappingPair),
     options: input.options,
     totals: { ...countSeverities(findings), byCategory: sortedByCategory, entities: sortedEntityTotals },
     byLocale,
@@ -267,6 +286,8 @@ export function buildVerifyReport(input: {
 export function buildErrorReport(input: {
   source: string;
   target: string;
+  /** Set for a --reverse run: the original sync pair. */
+  mappingPair?: MappingPair;
   options: VerifyOptionsSummary;
   error: string;
   run: VerifyRunInfo;
@@ -279,6 +300,7 @@ export function buildErrorReport(input: {
     error: input.error,
     source: input.source,
     target: input.target,
+    ...reverseFields(input.mappingPair),
     options: input.options,
     totals: { failures: 0, warnings: 0, sourceDefects: 0, byCategory: {}, entities: {} },
     byLocale: {},
@@ -287,9 +309,20 @@ export function buildErrorReport(input: {
   };
 }
 
-export function defaultReportPath(rootPath: string, sourceGuid: string, targetGuid: string, at: Date): string {
+/**
+ * `sourceGuid` / `targetGuid` are the pair as the user passed it (the original sync pair, also for
+ * a reverse run), so every report of one pair sorts together; `reverse` marks the direction.
+ */
+export function defaultReportPath(
+  rootPath: string,
+  sourceGuid: string,
+  targetGuid: string,
+  at: Date,
+  reverse: boolean = false
+): string {
   const timestamp = at.toISOString().replace(/[:.]/g, "-");
-  return path.join(rootPath, "logs", `verify-${sourceGuid}-${targetGuid}-${timestamp}.json`);
+  const prefix = reverse ? "verify-reverse" : "verify";
+  return path.join(rootPath, "logs", `${prefix}-${sourceGuid}-${targetGuid}-${timestamp}.json`);
 }
 
 /** Never throws — an unwritable report path is a warning, not a different verdict. */
@@ -338,7 +371,18 @@ export interface PrintOptions {
 export function printVerifyReport(report: VerifyReport, options: PrintOptions = {}): void {
   const log = options.log ?? ((line: string) => console.log(line));
 
-  log(ansiColors.cyan(`\n🔎 Verify: ${report.source} → ${report.target}`));
+  if (report.reversed && report.mappingPair) {
+    const { sourceGuid, targetGuid } = report.mappingPair;
+    log(ansiColors.cyan(`\n🔎 Verify (reverse): ${report.source} → ${report.target}`));
+    log(
+      ansiColors.gray(
+        `   ${report.source} is the source of truth and ${report.target} is checked against it, ` +
+          `using mappings/${sourceGuid}-${targetGuid}. Below, "source" means ${report.source} and "target" means ${report.target}.`
+      )
+    );
+  } else {
+    log(ansiColors.cyan(`\n🔎 Verify: ${report.source} → ${report.target}`));
+  }
 
   if (report.exitCode === EXIT_CANNOT_VERIFY) {
     log(ansiColors.red(`\n✗ Could not verify: ${report.error}`));
