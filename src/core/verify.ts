@@ -78,7 +78,14 @@ export const STATUS_POLL_MS = 5000;
 const STATUS_MODES: FetchApiSyncMode[] = ["preview", "fetch"];
 
 /** A condition under which verify cannot produce a verdict — always exit 2. */
-export class VerifyAbort extends Error {}
+export class VerifyAbort extends Error {
+  constructor(message: string) {
+    super(message);
+    // The build targets ES5, where a subclass of Error loses its prototype: without this,
+    // `instanceof VerifyAbort` is false and every abort reads "Unexpected error while verifying: ...".
+    Object.setPrototypeOf(this, VerifyAbort.prototype);
+  }
+}
 
 export interface VerifyOptions {
   /** The instance treated as the source of truth (for a reverse run: the original sync's target). */
