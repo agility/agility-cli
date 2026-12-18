@@ -33,8 +33,9 @@ commit messages and the PR description.
   was shorter than I asked for". Check nested response shapes (`items`, `list`, `rows`).
 - **Retries and timeouts.** Every retry is bounded in attempts and in total time across the whole run, not only
   per call. A target outage or sustained 429s must fail the run in minutes, not stall it for hours. Only transient
-  errors are retried: network errors, 429 and 5xx. A 4xx that will fail every run (400, 413, 415) isn't retried,
-  and must not block unrelated content forever.
+  errors are retried: network errors, 429 and 5xx. A 4xx that will fail every run (400, 413, 415) isn't retried.
+  If an item fails the same way on every run (an asset the server rejects), the items that depend on it still sync
+  without it, as before, rather than failing every run. Holding them back every run is Important.
 - **Auth and tokens.**
   - A run keeps the identity it started with: it never adopts another keychain token or account partway through.
   - A saved PAT wins over `login` (documented), and a change must keep that order or update the docs.
