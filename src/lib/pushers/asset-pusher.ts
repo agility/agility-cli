@@ -1,6 +1,6 @@
 import ansiColors from "ansi-colors";
 import * as mgmtApi from "@agility/management-sdk";
-import { getAssetFilePath } from "../shared";
+import { getAssetFilePath, resolveAssetFile } from "../shared";
 import { state, getApiClient, getLoggerForGuid, recordSavedTarget } from "../../core/state";
 import { AssetMapper } from "../mappers/asset-mapper";
 import { Logs } from "../../core/logs";
@@ -133,8 +133,8 @@ export async function pushAssets(
     // PROD-3449: whether the target already has a copy content can use if this asset fails
     let hasUsableTargetAsset = false;
     try {
-      const relativeFilePath = `assets/${getAssetFilePath(media.originUrl)}`; // Uses imported util with consistent decoding
-      const absoluteLocalFilePath = fileOps.getDataFilePath(relativeFilePath);
+      // null when the path isn't inside the assets folder; createAsset/updateAsset then fail the asset
+      const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
 
       // Extract container folder path from asset's originUrl (not local path)
       const assetRelativePath = getAssetFilePath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
@@ -411,7 +411,7 @@ export async function pushAssets(
  */
 async function createAsset(
   media: mgmtApi.Media,
-  absoluteLocalFilePath: string,
+  absoluteLocalFilePath: string | null,
   folderPath: string,
   apiClient: mgmtApi.ApiClient,
   sourceGuid: string,
@@ -419,6 +419,10 @@ async function createAsset(
   referenceMapper: AssetMapper,
   logger: Logs
 ): Promise<mgmtApi.Media> {
+  if (absoluteLocalFilePath === null) {
+    throw new Error("Refused: the asset's path is not inside the assets folder");
+  }
+
   // Handle gallery if present
   let targetMediaGroupingID = await resolveGalleryMapping(media, apiClient, sourceGuid, targetGuid);
 
@@ -569,7 +573,7 @@ function determineBaseUrl(guid: string): string {
  */
 async function updateAsset(
   media: mgmtApi.Media,
-  absoluteLocalFilePath: string,
+  absoluteLocalFilePath: string | null,
   folderPath: string,
   apiClient: mgmtApi.ApiClient,
   sourceGuid: string,
@@ -577,6 +581,10 @@ async function updateAsset(
   referenceMapper: AssetMapper,
   logger: Logs
 ): Promise<mgmtApi.Media> {
+  if (absoluteLocalFilePath === null) {
+    throw new Error("Refused: the asset's path is not inside the assets folder");
+  }
+
   // Handle gallery if present
   let targetMediaGroupingID = await resolveGalleryMapping(media, apiClient, sourceGuid, targetGuid);
 

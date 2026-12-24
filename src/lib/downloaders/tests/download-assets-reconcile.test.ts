@@ -75,6 +75,28 @@ describe("downloadAllAssets — removes local assets deleted upstream (PROD-2614
     expect(fs.existsSync(path.join(assets, "2026.json"))).toBe(true);
   });
 
+  it("removes a deleted asset's metadata but not a file outside the assets folder (PROD-3807)", async () => {
+    const { assets } = seedCache();
+    const canary = path.join(tmp, "canary.txt");
+    fs.writeFileSync(canary, "keep");
+    fs.writeFileSync(
+      path.join(assets, "98.json"),
+      JSON.stringify({ mediaID: 98, originUrl: "https://cdn.example.com/inst/assets/..%2Fcanary.txt" })
+    );
+    const logger = makeMockLogger();
+    jest.spyOn(require("core/state"), "getLoggerForGuid").mockReturnValue(logger);
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    jest.spyOn(require("core/state"), "getApiClient").mockReturnValue({
+      assetMethods: { getMediaList: jest.fn().mockResolvedValue({ totalCount: 1, assetMedias: [LIVE] }) },
+    });
+
+    await downloadAllAssets("test-guid-u");
+
+    expect(fs.existsSync(canary)).toBe(true);
+    expect(fs.existsSync(path.join(assets, "98.json"))).toBe(false);
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("98"));
+  });
+
   it("does NOT delete anything when the collected list is shorter than totalCount", async () => {
     const { assets, ghostBinary } = seedCache();
     jest.spyOn(require("core/state"), "getApiClient").mockReturnValue({

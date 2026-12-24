@@ -3,6 +3,8 @@ import * as os from "os";
 import * as path from "path";
 import { resetState, setState, state, initializeGuidLogger } from "core/state";
 import * as stateModule from "core/state";
+import { fileOperations } from "core/fileOperations";
+import { AssetMapper } from "lib/mappers/asset-mapper";
 
 let tmpDir: string;
 
@@ -197,6 +199,65 @@ describe("pushAssets — failure details", () => {
 
     expect(result.failed).toBe(0);
     expect(result.failureDetails).toEqual([]);
+  });
+});
+
+// ─── pushAssets — path outside the assets folder (PROD-3807) ──────────────────
+
+describe("pushAssets — asset whose path leaves the assets folder", () => {
+  const escaping = () =>
+    makeMedia({
+      mediaID: 30,
+      fileName: "canary.txt",
+      originUrl: "https://example.com/assets/..%2Fcanary.txt",
+      originKey: "canary.txt",
+      dateModified: "2026-02-01T00:00:00Z",
+    });
+  let postSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    const instancePath = new fileOperations("src-guid-u").getDataFolderPath();
+    fs.mkdirSync(path.join(instancePath, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(instancePath, "canary.txt"), "outside");
+    fs.writeFileSync(path.join(instancePath, "assets", "safe.jpg"), "inside");
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeMockApiClient());
+    postSpy = jest
+      .spyOn(require("axios"), "post")
+      .mockResolvedValue({ data: [{ mediaID: 900, fileName: "safe.jpg", originUrl: "/tgt/safe.jpg" }] });
+  });
+
+  it("is reported as failed and not uploaded, and the next asset still uploads", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+    const safe = makeMedia({
+      mediaID: 31,
+      fileName: "safe.jpg",
+      originUrl: "https://example.com/assets/safe.jpg",
+      originKey: "safe.jpg",
+    });
+
+    const result = await pushAssets([escaping(), safe], []);
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "error", successful: 1, failed: 1 });
+    expect(result.failureDetails).toEqual([
+      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused") }),
+    ]);
+  });
+
+  it("is not uploaded over an asset it is already mapped to", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+    const target = { ...escaping(), mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
+    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(
+      { ...escaping(), dateModified: "2026-01-01T00:00:00Z" },
+      target
+    );
+
+    const result = await pushAssets([escaping()], [target]);
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(result.failureDetails).toEqual([
+      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused") }),
+    ]);
   });
 });
 

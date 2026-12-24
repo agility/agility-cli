@@ -1,15 +1,48 @@
 import * as path from "path";
 
+const UNPARSEABLE_ASSET_PATH = "error-parsing-asset-path";
+
+/**
+ * True when a decoded asset path can be joined to the assets folder without leaving it:
+ * no NUL, no `.` or `..` segment (with either slash), and not absolute.
+ */
+export function isSafeAssetRelativePath(p: string): boolean {
+  if (p.includes("\0")) return false;
+  if (path.isAbsolute(p) || /^[a-zA-Z]:/.test(p)) return false;
+  return !p.split(/[\\/]/).some((segment) => segment === "." || segment === "..");
+}
+
 // Helper to get base file path (relative to assets folder)
 // Handles different URL structures:
 // 1. https://cdn.agilitycms.com/guid/assets/folder/file.jpg -> folder/file.jpg
 // 2. /instance-name/folder/file.jpg -> folder/file.jpg
 // 3. /instance-name/file.jpg -> file.jpg
+// Never returns a path that leaves the assets folder; an unsafe one becomes "error-parsing-asset-path".
 export function getAssetFilePath(originUrl: string): string {
+  return parseAssetPath(originUrl).relativePath;
+}
+
+/**
+ * Local file for an asset inside `assetsRoot`, or null when its originUrl is empty, can't be parsed,
+ * or resolves outside that folder. Use this, not a join, before reading, writing or deleting the file.
+ */
+export function resolveAssetFile(assetsRoot: string, originUrl: string): string | null {
+  const { relativePath, usable } = parseAssetPath(originUrl);
+  if (!usable) return null;
+
+  const fromRoot = path.relative(path.resolve(assetsRoot), path.resolve(assetsRoot, relativePath));
+  // Not a bare startsWith(".."): a file may be named "..foo.jpg".
+  const isOutside =
+    fromRoot === "" || fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot);
+  return isOutside ? null : path.join(assetsRoot, relativePath);
+}
+
+// `usable` is false when relativePath is a placeholder rather than the asset's own path.
+function parseAssetPath(originUrl: string): { relativePath: string; usable: boolean } {
   try {
     if (!originUrl) {
       console.warn("[Asset Utils] Empty originUrl provided to getAssetFilePath");
-      return "unknown-asset";
+      return { relativePath: "unknown-asset", usable: false };
     }
 
     let pathname: string;
@@ -17,8 +50,8 @@ export function getAssetFilePath(originUrl: string): string {
       // Try parsing as a full URL first, encoding any spaces/special chars that make URL() throw
       const safeUrl = originUrl.replace(/\s+/g, "%20");
       const url = new URL(safeUrl);
-      // Decode back so the returned path uses the original filename (with spaces)
-      pathname = decodeURIComponent(url.pathname);
+      // Still percent-encoded here; it is decoded once, at the end
+      pathname = url.pathname;
     } catch (e) {
       // If not a full URL, assume it's a path like /instance-name/folder/file.jpg
       if (typeof originUrl === "string" && originUrl.startsWith("/")) {
@@ -27,7 +60,7 @@ export function getAssetFilePath(originUrl: string): string {
         console.error(
           `[Asset Utils] Cannot parse originUrl: ${originUrl}. It is not a full URL and does not start with /.`
         );
-        return "error-parsing-asset-path";
+        return { relativePath: UNPARSEABLE_ASSET_PATH, usable: false };
       }
     }
 
@@ -51,7 +84,7 @@ export function getAssetFilePath(originUrl: string): string {
         relativePath = pathParts[0];
       } else {
         console.warn(`[Asset Utils] Could not determine relative path from pathname: ${pathname}`);
-        relativePath = "unknown-asset";
+        return { relativePath: "unknown-asset", usable: false };
       }
     } else {
       // This case should ideally not be reached if the initial try/catch for URL parsing and path check works
@@ -62,10 +95,15 @@ export function getAssetFilePath(originUrl: string): string {
     }
 
     // Decode URI components and remove potential leading/trailing slashes
-    return decodeURIComponent(relativePath.replace(/^\/+|\/+$/g, ""));
+    const decodedPath = decodeURIComponent(relativePath.replace(/^\/+|\/+$/g, ""));
+    if (!isSafeAssetRelativePath(decodedPath)) {
+      console.error(`[Asset Utils] Refused originUrl with an unsafe path: ${originUrl.split("?")[0]}`);
+      return { relativePath: UNPARSEABLE_ASSET_PATH, usable: false };
+    }
+    return { relativePath: decodedPath, usable: true };
   } catch (e: any) {
     console.error(`[Asset Utils] Error parsing originUrl: ${originUrl}`, e);
-    return "error-parsing-asset-path";
+    return { relativePath: UNPARSEABLE_ASSET_PATH, usable: false };
   }
 }
 

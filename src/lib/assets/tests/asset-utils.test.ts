@@ -1,5 +1,11 @@
+import * as path from "path";
 import { resetState } from "core/state";
-import { getAssetFilePath, extractFocalPointFromHeaders } from "lib/assets/asset-utils";
+import {
+  getAssetFilePath,
+  extractFocalPointFromHeaders,
+  isSafeAssetRelativePath,
+  resolveAssetFile,
+} from "lib/assets/asset-utils";
 
 beforeEach(() => {
   resetState();
@@ -108,6 +114,95 @@ describe("getAssetFilePath", () => {
     ])("getAssetFilePath(%s) === %s", (input, expected) => {
       expect(getAssetFilePath(input)).toBe(expected);
     });
+  });
+});
+
+// ─── paths that leave the assets folder (PROD-3807) ───────────────────────────
+
+const UNSAFE_ORIGIN_URLS = [
+  "https://cdn.example.test/instance/..%2F..%2Fx.txt",
+  "https://cdn.example.test/instance/%2e%2e%2f%2e%2e%2fx.txt",
+  "https://cdn.example.test/instance/..%5C..%5Cx.txt",
+  "https://cdn.example.test/instance/folder%2F..%2F..%2Fx.txt",
+  "https://cdn.example.test/instance/%2Ftmp%2Fx.txt",
+  "https://cdn.example.test/instance/C:%5Cx.txt",
+  "https://cdn.example.test/instance/x%00.txt",
+  "https://cdn.agilitycms.com/guid/assets/..%2F..%2Fx.txt",
+  "https://cdn.agilitycms.com/guid/assets/%2e%2e%2f%2e%2e%2fx.txt",
+  "https://cdn.agilitycms.com/guid/assets/..%5C..%5Cx.txt",
+  "/instance/../../x.txt",
+  "/instance/..%2F..%2Fx.txt",
+  "/guid/assets/../../x.txt",
+];
+
+describe("getAssetFilePath — decodes once (PROD-3807)", () => {
+  it.each([
+    ["https://cdn.agilitycms.com/guid/assets/my%2520file.jpg", "my%20file.jpg"],
+    ["https://cdn.agilitycms.com/guid/assets/100%25.jpg", "100%.jpg"],
+    ["https://cdn.example.test/instance/..%252F..%252F..%252Fcanary.txt", "..%2F..%2F..%2Fcanary.txt"],
+  ])("getAssetFilePath(%s) === %s", (input, expected) => {
+    expect(getAssetFilePath(input)).toBe(expected);
+  });
+});
+
+describe("getAssetFilePath — refuses unsafe paths (PROD-3807)", () => {
+  it.each(UNSAFE_ORIGIN_URLS)("returns the error placeholder for %s", (originUrl) => {
+    expect(getAssetFilePath(originUrl)).toBe("error-parsing-asset-path");
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it("leaves the query string out of the logged message", () => {
+    getAssetFilePath("https://cdn.example.test/instance/..%2Fx.txt?sig=abc");
+    const logged = JSON.stringify((console.error as jest.Mock).mock.calls);
+    expect(logged).toContain("unsafe path");
+    expect(logged).not.toContain("sig=abc");
+  });
+});
+
+describe("isSafeAssetRelativePath", () => {
+  it.each(["file.jpg", "folder/file.jpg", "..foo.jpg", "a/..foo/b..jpg", "...", "..%2Fx.txt"])("allows %s", (p) => {
+    expect(isSafeAssetRelativePath(p)).toBe(true);
+  });
+
+  it.each(["..", ".", "../x", "a/../b", "a\\..\\b", "a/./b", "a/..", "/x", "C:\\x", "c:x", "a\0b"])(
+    "refuses %j",
+    (p) => {
+      expect(isSafeAssetRelativePath(p)).toBe(false);
+    }
+  );
+});
+
+describe("resolveAssetFile", () => {
+  const root = path.join("out", "guid", "assets");
+
+  it.each([
+    ["https://cdn.agilitycms.com/guid/assets/folder/my%20file.jpg", path.join(root, "folder", "my file.jpg")],
+    ["/instance/folder/file.jpg", path.join(root, "folder", "file.jpg")],
+    ["https://cdn.agilitycms.com/guid/assets/..foo.jpg", path.join(root, "..foo.jpg")],
+    ["https://cdn.example.test/instance/..%252F..%252Fcanary.txt", path.join(root, "..%2F..%2Fcanary.txt")],
+  ])("resolves %s inside the assets folder", (originUrl, expected) => {
+    const result = resolveAssetFile(root, originUrl);
+    expect(result).toBe(expected);
+    expect(path.resolve(result!).startsWith(path.resolve(root) + path.sep)).toBe(true);
+  });
+
+  it("keeps an absolute root absolute", () => {
+    const absoluteRoot = path.resolve(root);
+    expect(resolveAssetFile(absoluteRoot, "/instance/file.jpg")).toBe(path.join(absoluteRoot, "file.jpg"));
+  });
+
+  it.each(UNSAFE_ORIGIN_URLS)("returns null for %s", (originUrl) => {
+    expect(resolveAssetFile(root, originUrl)).toBeNull();
+  });
+
+  it.each([
+    ["empty", ""],
+    ["not a URL or path", "not-a-url-or-path"],
+    ["malformed encoding", "https://cdn.agilitycms.com/guid/assets/bad%zz.jpg"],
+    ["no file name", "/"],
+    ["the assets folder itself", "https://cdn.agilitycms.com/guid/assets/"],
+  ])("returns null when the originUrl is %s", (_label, originUrl) => {
+    expect(resolveAssetFile(root, originUrl)).toBeNull();
   });
 });
 

@@ -3,7 +3,7 @@ import { getApiClient, getState, state, getLoggerForGuid, startTimer, endTimer }
 import ansiColors from "ansi-colors";
 import fs from "fs";
 import path from "path";
-import { getAssetFilePath, extractFocalPointFromHeaders } from "../assets/asset-utils";
+import { resolveAssetFile, extractFocalPointFromHeaders } from "../assets/asset-utils";
 import { getAllChannels } from "../shared/get-all-channels";
 
 export async function downloadAllAssets(guid: string): Promise<void> {
@@ -17,7 +17,7 @@ export async function downloadAllAssets(guid: string): Promise<void> {
   }
 
   logger.startTimer();
-  // Note: Using shared getAssetFilePath utility for consistent filename handling
+  // Note: Using shared resolveAssetFile utility for consistent filename handling
   // This ensures URL decoding is consistent between download and processing phases
 
   // Helper function to get local asset metadata
@@ -145,8 +145,12 @@ export async function downloadAllAssets(guid: string): Promise<void> {
           }
           if (!stale || typeof stale !== "object" || String(stale.mediaID) !== mediaId) continue;
           if (stale.originUrl) {
-            const binaryPath = path.join(assetsRoot, getAssetFilePath(stale.originUrl));
-            if (fs.existsSync(binaryPath)) fs.unlinkSync(binaryPath);
+            const binaryPath = resolveAssetFile(assetsRoot, stale.originUrl);
+            if (binaryPath === null) {
+              logger.warning(`Kept the binary of deleted asset ${mediaId}: its path is not inside the assets folder`);
+            } else if (fs.existsSync(binaryPath)) {
+              fs.unlinkSync(binaryPath);
+            }
           }
           fs.unlinkSync(jsonPath);
           logger.info(`Removed deleted asset file: ${file}`);
@@ -173,9 +177,10 @@ export async function downloadAllAssets(guid: string): Promise<void> {
       const localInfo = getLocalAssetInfo(assetJsonPath);
       // Assets with an originUrl have a binary on disk; verify it exists so a
       // metadata-only cache entry doesn't cause a permanent skip.
-      const binaryExists = asset.originUrl
-        ? fs.existsSync(path.join(fileOps.getDataFolderPath("assets"), getAssetFilePath(asset.originUrl)))
-        : true;
+      const binaryPath = asset.originUrl
+        ? resolveAssetFile(fileOps.getDataFolderPath("assets"), asset.originUrl)
+        : null;
+      const binaryExists = asset.originUrl ? binaryPath !== null && fs.existsSync(binaryPath) : true;
       const downloadDecision = shouldDownloadAsset(asset, localInfo, binaryExists);
 
       if (downloadDecision.shouldDownload) {
@@ -213,8 +218,11 @@ export async function downloadAllAssets(guid: string): Promise<void> {
         try {
           // Download actual file if it has an originUrl
           if (asset.originUrl) {
-            const filePath = getAssetFilePath(asset.originUrl);
-            const assetFilesPath = path.join(fileOps.getDataFolderPath("assets"), filePath);
+            const assetFilesPath = resolveAssetFile(fileOps.getDataFolderPath("assets"), asset.originUrl);
+            if (assetFilesPath === null) {
+              // Reported by the catch below, like any other failed download
+              throw new Error("Refused: the asset's path is not inside the assets folder");
+            }
             const success = await fileOps.downloadFile(asset.originUrl, assetFilesPath);
 
             if (success) {
