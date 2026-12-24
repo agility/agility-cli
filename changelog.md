@@ -4,6 +4,17 @@ This document tracks the major development phases and completed work on the Agil
 
 ---
 
+# 2.0.2 (2026-12-24)
+
+**Fixed:** an asset whose path would fall outside the instance's `assets` folder is now refused, in `pull`, `push`, `sync` and `reverse-sync`.
+
+- A refused asset is reported as a failed asset. Its file is not read, written, uploaded, moved or deleted, and the rest of the run carries on.
+- A refused asset makes `push`, `sync` and `reverse-sync` exit `1`, as any failed asset does. The exit code of `pull` doesn't change.
+- An asset is refused only when its file would be touched. One that the run would skip anyway is still skipped.
+- File names and paths for all other assets are unchanged. There is nothing to do to upgrade.
+
+---
+
 # Project Refactoring: Centralize Pull Logic
 
 **Objective:** Refactor instance data pulling logic to be centralized, modular, and proactive in fetching data if local copies are missing.
