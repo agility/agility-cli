@@ -270,7 +270,7 @@ describe("downloadAllAssets", () => {
       expect(exportFilesMock).toHaveBeenCalledWith("assets", "8", normal);
       expect(logger.asset.error.mock.calls).toEqual([[escaping, expect.stringContaining("Refused")]]);
       expect(logger.asset.downloaded).toHaveBeenCalledWith(normal);
-      expect(logger.summary).toHaveBeenCalledWith("pull", 1, 0, 1);
+      expect(logger.summary).toHaveBeenCalledWith("pull", 1, 1, 0);
     });
   });
 

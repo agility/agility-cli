@@ -19,6 +19,8 @@ import { installNetworkStubs, InstalledNetworkStubs } from "./helpers/network-st
 import {
   ALL_ELEMENTS,
   ALL_OPERATIONS,
+  ASSET_HERO,
+  CONTENT_HELLO,
   FIXTURE_LOCALE,
   IDLE_OPERATIONS,
   fullInstanceFixture,
@@ -341,6 +343,53 @@ describe("full instance — all nine phases", () => {
       expect(run2.results.flatMap((r) => r.failed)).toEqual([
         expect.objectContaining({ error: expect.stringContaining("Source validation failed") }),
       ]);
+    });
+  });
+
+  // ─── E. Asset path outside the assets folder (PROD-3807) ──────────────────
+
+  describe("E. an asset whose path leaves the assets folder", () => {
+    const CANARY_URL = "https://cdn.test.invalid/guid/assets/..%2Fcanary.txt";
+
+    function makeCanaryHarness() {
+      const fixture = fullInstanceFixture();
+      const canary = {
+        ...ASSET_HERO,
+        mediaID: 401,
+        fileName: "canary.txt",
+        originKey: "canary.txt",
+        originUrl: CANARY_URL,
+        edgeUrl: CANARY_URL,
+      };
+      fixture.source["assets/json/1.json"] = { assetMedias: [canary, { ...ASSET_HERO }] };
+      fixture.source[`${FIXTURE_LOCALE}/item/500.json`] = {
+        ...CONTENT_HELLO,
+        fields: { title: "Hello", image: { url: CANARY_URL, label: "Canary" } },
+      };
+      // Beside the assets folder, where the canary's path would resolve to.
+      fixture.sourceFiles!["canary.txt"] = "outside";
+      return new SyncHarness({ elements: ALL_ELEMENTS, fixture });
+    }
+
+    it("fails that asset without reading or uploading the file, and syncs everything else", async () => {
+      harness = makeCanaryHarness();
+      const readSpy = jest.spyOn(require("fs"), "createReadStream");
+
+      const run = await harness.run();
+
+      expect(run.phases.find((p) => p.operation === "pushAssets")).toMatchObject({ successful: 1, failed: 1 });
+      expect(run.results.flatMap((r) => r.failureDetails)).toEqual([
+        expect.objectContaining({ type: "asset", mediaID: 401, error: expect.stringContaining("Refused") }),
+      ]);
+      expect(readSpy.mock.calls.map(([file]) => path.basename(String(file)))).toEqual(["hero.jpg"]);
+      expect(harness.fake.callsTo("axios.post")).toHaveLength(1);
+
+      const target = harness.fake.instance(harness.targetGuid);
+      expect(target.assets.map((a) => a.fileName)).toEqual(["hero.jpg"]);
+      // The item that links to the refused asset still syncs, and so does the page after it.
+      expect(target.content.size).toBe(1);
+      expect(target.pages.size).toBe(1);
+      expect(run.totals.failed).toBe(1);
     });
   });
 });

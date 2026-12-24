@@ -148,14 +148,6 @@ describe("getAssetFilePath — decodes once (PROD-3807)", () => {
 describe("getAssetFilePath — refuses unsafe paths (PROD-3807)", () => {
   it.each(UNSAFE_ORIGIN_URLS)("returns the error placeholder for %s", (originUrl) => {
     expect(getAssetFilePath(originUrl)).toBe("error-parsing-asset-path");
-    expect(console.error).toHaveBeenCalled();
-  });
-
-  it("leaves the query string out of the logged message", () => {
-    getAssetFilePath("https://cdn.example.test/instance/..%2Fx.txt?sig=abc");
-    const logged = JSON.stringify((console.error as jest.Mock).mock.calls);
-    expect(logged).toContain("unsafe path");
-    expect(logged).not.toContain("sig=abc");
   });
 });
 

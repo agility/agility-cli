@@ -133,7 +133,7 @@ export async function pushAssets(
     // PROD-3449: whether the target already has a copy content can use if this asset fails
     let hasUsableTargetAsset = false;
     try {
-      // null when the path isn't inside the assets folder; createAsset/updateAsset then fail the asset
+      // null when the path isn't inside the assets folder; refused below if the asset needs an upload
       const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
 
       // Extract container folder path from asset's originUrl (not local path)
@@ -285,6 +285,18 @@ export async function pushAssets(
       //       OR we are in overwrite mode (force update even if conflict)
       const shouldUpdate =
         existingMapping !== null && !shouldSkip && ((!isConflict && !isKeptTargetChange) || isOverwrite);
+
+      if (absoluteLocalFilePath === null && (shouldCreate || shouldUpdate)) {
+        const action = shouldCreate ? "create" : "update";
+        const reason = "its path is not inside the assets folder";
+        if (!state.preflight) throw new Error(`Refused to ${action} the asset: ${reason}`);
+        // As for content that fails validation: "invalid" in the plan, counted as a skip, no exit code
+        const detail = `would ${action} but would be refused: ${reason}`;
+        logger.asset.skipped(media, detail, targetGuid);
+        preflightReport.record({ phase: "Assets", action: "invalid", name: media.fileName, detail });
+        skipped++;
+        continue;
+      }
 
       if (shouldCreate) {
         // Asset needs to be created (doesn't exist in target)

@@ -276,7 +276,7 @@ export async function downloadAllAssets(guid: string): Promise<void> {
     logger.endTimer();
     const unprocessedCount = Object.keys(unProcessedAssets).length;
 
-    logger.summary("pull", totalSuccessfullyDownloaded, totalSkippedAssets, unprocessedCount);
+    logger.summary("pull", totalSuccessfullyDownloaded, unprocessedCount, totalSkippedAssets);
   } catch (error: any) {
     console.error("Error in downloadAllAssets:", error);
     throw error;

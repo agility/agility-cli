@@ -97,7 +97,6 @@ function parseAssetPath(originUrl: string): { relativePath: string; usable: bool
     // Decode URI components and remove potential leading/trailing slashes
     const decodedPath = decodeURIComponent(relativePath.replace(/^\/+|\/+$/g, ""));
     if (!isSafeAssetRelativePath(decodedPath)) {
-      console.error(`[Asset Utils] Refused originUrl with an unsafe path: ${originUrl.split("?")[0]}`);
       return { relativePath: UNPARSEABLE_ASSET_PATH, usable: false };
     }
     return { relativePath: decodedPath, usable: true };

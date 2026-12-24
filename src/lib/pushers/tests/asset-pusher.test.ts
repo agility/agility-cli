@@ -5,6 +5,7 @@ import { resetState, setState, state, initializeGuidLogger } from "core/state";
 import * as stateModule from "core/state";
 import { fileOperations } from "core/fileOperations";
 import { AssetMapper } from "lib/mappers/asset-mapper";
+import { preflightReport } from "lib/preflight/preflight-report";
 
 let tmpDir: string;
 
@@ -213,10 +214,20 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
       originKey: "canary.txt",
       dateModified: "2026-02-01T00:00:00Z",
     });
+  // The same asset on the target, mapped at an older version, so a push would update it
+  const mappedTarget = () => {
+    const target = { ...escaping(), mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
+    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(
+      { ...escaping(), dateModified: "2026-01-01T00:00:00Z" },
+      target
+    );
+    return target;
+  };
   let postSpy: jest.SpyInstance;
 
   beforeEach(() => {
     const instancePath = new fileOperations("src-guid-u").getDataFolderPath();
+    fs.rmSync(path.join(tmpDir, "mappings"), { recursive: true, force: true });
     fs.mkdirSync(path.join(instancePath, "assets"), { recursive: true });
     fs.writeFileSync(path.join(instancePath, "canary.txt"), "outside");
     fs.writeFileSync(path.join(instancePath, "assets", "safe.jpg"), "inside");
@@ -240,24 +251,49 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ status: "error", successful: 1, failed: 1 });
     expect(result.failureDetails).toEqual([
-      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused") }),
+      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused to create") }),
     ]);
   });
 
   it("is not uploaded over an asset it is already mapped to", async () => {
     const { pushAssets } = await import("../asset-pusher");
-    const target = { ...escaping(), mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
-    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(
-      { ...escaping(), dateModified: "2026-01-01T00:00:00Z" },
-      target
-    );
 
-    const result = await pushAssets([escaping()], [target]);
+    const result = await pushAssets([escaping()], [mappedTarget()]);
 
     expect(postSpy).not.toHaveBeenCalled();
     expect(result.failureDetails).toEqual([
-      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused") }),
+      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused to update") }),
     ]);
+  });
+
+  it.each(["create", "update"])("is planned as invalid, not as a write, in preflight (%s)", async (action) => {
+    const { pushAssets } = await import("../asset-pusher");
+    const targets = action === "update" ? [mappedTarget()] : [];
+    state.preflight = true;
+    preflightReport.reset();
+
+    const result = await pushAssets([escaping()], targets);
+
+    expect(preflightReport.getEntries()).toEqual([
+      {
+        phase: "Assets",
+        action: "invalid",
+        name: "canary.txt",
+        detail: expect.stringContaining(`would ${action} but would be refused`),
+      },
+    ]);
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+  });
+
+  it.each([
+    ["an unsafe path", "https://example.com/assets/..%2Fcanary.txt"],
+    ["no originUrl", ""],
+  ])("is still skipped when the target already has it (%s)", async (_label, originUrl) => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([{ ...escaping(), originUrl }], [{ ...escaping(), mediaID: 40 }]);
+
+    expect(result).toMatchObject({ status: "success", failed: 0, skipped: 1 });
   });
 });
 
