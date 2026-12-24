@@ -134,8 +134,9 @@ export async function pushAssets(
     let hasUsableTargetAsset = false;
     try {
       const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
-      // Before any path comparison: getAssetFilePath gives a placeholder for this URL, which would read
-      // as a rename.
+      // Refused first, before the skip branches and any path comparison. Such an asset fails on every
+      // run, even when the target already has it, so it is seen and fixed at the source. It also keeps
+      // the placeholder getAssetFilePath gives for this URL from reading as a rename.
       if (absoluteLocalFilePath === null) {
         throw new Error("Refused: the asset's path is not inside the assets folder");
       }
@@ -415,7 +416,7 @@ export async function pushAssets(
  */
 async function createAsset(
   media: mgmtApi.Media,
-  absoluteLocalFilePath: string | null,
+  absoluteLocalFilePath: string,
   folderPath: string,
   apiClient: mgmtApi.ApiClient,
   sourceGuid: string,
@@ -423,10 +424,6 @@ async function createAsset(
   referenceMapper: AssetMapper,
   logger: Logs
 ): Promise<mgmtApi.Media> {
-  if (absoluteLocalFilePath === null) {
-    throw new Error("Refused: the asset's path is not inside the assets folder");
-  }
-
   // Handle gallery if present
   let targetMediaGroupingID = await resolveGalleryMapping(media, apiClient, sourceGuid, targetGuid);
 
@@ -577,7 +574,7 @@ function determineBaseUrl(guid: string): string {
  */
 async function updateAsset(
   media: mgmtApi.Media,
-  absoluteLocalFilePath: string | null,
+  absoluteLocalFilePath: string,
   folderPath: string,
   apiClient: mgmtApi.ApiClient,
   sourceGuid: string,
@@ -585,10 +582,6 @@ async function updateAsset(
   referenceMapper: AssetMapper,
   logger: Logs
 ): Promise<mgmtApi.Media> {
-  if (absoluteLocalFilePath === null) {
-    throw new Error("Refused: the asset's path is not inside the assets folder");
-  }
-
   // Handle gallery if present
   let targetMediaGroupingID = await resolveGalleryMapping(media, apiClient, sourceGuid, targetGuid);
 

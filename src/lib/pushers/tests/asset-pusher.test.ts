@@ -275,6 +275,57 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(postSpy).not.toHaveBeenCalled();
   });
 
+  // 2.0.1 skipped these with exit 0. The refusal comes first so the asset is seen on every run.
+  it.each([
+    ["at the same path, not yet mapped", () => [{ ...escaping(), mediaID: 40 }]],
+    [
+      "mapped and unchanged on both sides",
+      () => {
+        const target = { ...escaping(), mediaID: 40 };
+        new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(escaping(), target);
+        return [target];
+      },
+    ],
+    [
+      "mapped, then deleted on the target, and unchanged on the source",
+      () => {
+        new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(escaping(), { ...escaping(), mediaID: 40 });
+        return [];
+      },
+    ],
+  ])("fails instead of being skipped when the target already has it (%s)", async (_label, makeTargets) => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([escaping()], makeTargets());
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+  });
+
+  it("reports a safe asset as renamed when its mapped target copy has an unsafe path", async () => {
+    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
+    const { pushAssets } = await import("../asset-pusher");
+    const safe = makeMedia({
+      mediaID: 31,
+      fileName: "safe.jpg",
+      originUrl: "https://example.com/assets/safe.jpg",
+      originKey: "safe.jpg",
+    });
+    const target = { ...safe, mediaID: 41, originUrl: "https://example.com/assets/..%2Fsafe.jpg" };
+    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(safe, target);
+    state.preflight = true;
+    preflightReport.reset();
+
+    const result = await pushAssets([safe], [target]);
+
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(preflightReport.getEntries()).toEqual([expect.objectContaining({ action: "conflict", name: "safe.jpg" })]);
+    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["new", () => []],
     ["mapped", () => [mappedTarget("https://example.com/assets/folder/a.txt")]],
