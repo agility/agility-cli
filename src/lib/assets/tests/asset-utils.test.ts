@@ -125,7 +125,6 @@ const UNSAFE_ORIGIN_URLS = [
   "https://cdn.example.test/instance/..%5C..%5Cx.txt",
   "https://cdn.example.test/instance/folder%2F..%2F..%2Fx.txt",
   "https://cdn.example.test/instance/%2Ftmp%2Fx.txt",
-  "https://cdn.example.test/instance/C:%5Cx.txt",
   "https://cdn.example.test/instance/x%00.txt",
   "https://cdn.agilitycms.com/guid/assets/..%2F..%2Fx.txt",
   "https://cdn.agilitycms.com/guid/assets/%2e%2e%2f%2e%2e%2fx.txt",
@@ -156,12 +155,35 @@ describe("isSafeAssetRelativePath", () => {
     expect(isSafeAssetRelativePath(p)).toBe(true);
   });
 
-  it.each(["..", ".", "../x", "a/../b", "a\\..\\b", "a/./b", "a/..", "/x", "C:\\x", "c:x", "a\0b"])(
-    "refuses %j",
-    (p) => {
-      expect(isSafeAssetRelativePath(p)).toBe(false);
+  it.each(["..", ".", "../x", "a/../b", "a\\..\\b", "a/./b", "a/..", "/x", "a\0b"])("refuses %j", (p) => {
+    expect(isSafeAssetRelativePath(p)).toBe(false);
+  });
+
+  describe("drive prefixes", () => {
+    function loadWithPath(platformPath: path.PlatformPath): typeof import("lib/assets/asset-utils") {
+      let loaded: any;
+      jest.isolateModules(() => {
+        jest.doMock("path", () => platformPath);
+        loaded = require("lib/assets/asset-utils");
+      });
+      jest.dontMock("path");
+      return loaded;
     }
-  );
+
+    it.each(["A: plan.pdf", "C:notes.txt"])("are part of the file name on macOS and Linux: %s", (name) => {
+      const posix = loadWithPath(path.posix);
+      const originUrl = `https://cdn.agilitycms.com/guid/assets/${name}`;
+      expect(posix.isSafeAssetRelativePath(name)).toBe(true);
+      expect(posix.resolveAssetFile("/out/assets", originUrl)).toBe(`/out/assets/${name}`);
+    });
+
+    it.each(["C:\\x.txt", "C:x.txt", "\\x.txt"])("are refused on Windows, as is a rooted path: %s", (name) => {
+      const win32 = loadWithPath(path.win32);
+      const originUrl = `https://cdn.agilitycms.com/guid/assets/${encodeURIComponent(name)}`;
+      expect(win32.isSafeAssetRelativePath(name)).toBe(false);
+      expect(win32.resolveAssetFile("C:\\out\\assets", originUrl)).toBeNull();
+    });
+  });
 });
 
 describe("resolveAssetFile", () => {

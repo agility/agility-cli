@@ -214,9 +214,10 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
       originKey: "canary.txt",
       dateModified: "2026-02-01T00:00:00Z",
     });
-  // The same asset on the target, mapped at an older version, so a push would update it
-  const mappedTarget = () => {
-    const target = { ...escaping(), mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
+  const REFUSED = "Refused: the asset's path is not inside the assets folder";
+  // Mapped at an older version, so the source reads as changed
+  const mappedTarget = (originUrl: string) => {
+    const target = { ...escaping(), originUrl, mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
     new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(
       { ...escaping(), dateModified: "2026-01-01T00:00:00Z" },
       target
@@ -250,48 +251,50 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
 
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ status: "error", successful: 1, failed: 1 });
-    expect(result.failureDetails).toEqual([
-      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused to create") }),
-    ]);
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
   });
 
-  it("is not uploaded over an asset it is already mapped to", async () => {
+  it.each([
+    ["the same path", "https://example.com/assets/..%2Fcanary.txt", false],
+    ["a normal path", "https://example.com/assets/folder/a.txt", false],
+    ["a normal path, with --overwrite", "https://example.com/assets/folder/a.txt", true],
+  ])("is refused before anything is compared or uploaded when mapped to %s", async (_label, targetUrl, overwrite) => {
+    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
     const { pushAssets } = await import("../asset-pusher");
+    const source = { ...escaping(), mediaGroupingID: 5, mediaGroupingName: "Gallery" };
+    const target = mappedTarget(targetUrl);
+    state.overwrite = overwrite;
 
-    const result = await pushAssets([escaping()], [mappedTarget()]);
+    const result = await pushAssets([source], [target]);
 
+    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+    expect(apiClient.assetMethods.getGalleryByName).not.toHaveBeenCalled();
+    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
     expect(postSpy).not.toHaveBeenCalled();
-    expect(result.failureDetails).toEqual([
-      expect.objectContaining({ mediaID: 30, error: expect.stringContaining("Refused to update") }),
-    ]);
   });
 
-  it.each(["create", "update"])("is planned as invalid, not as a write, in preflight (%s)", async (action) => {
+  it.each([
+    ["new", () => []],
+    ["mapped", () => [mappedTarget("https://example.com/assets/folder/a.txt")]],
+  ])("fails in preflight too, and is not planned as a write (%s)", async (_label, makeTargets) => {
     const { pushAssets } = await import("../asset-pusher");
-    const targets = action === "update" ? [mappedTarget()] : [];
+    const targets = makeTargets();
     state.preflight = true;
     preflightReport.reset();
 
     const result = await pushAssets([escaping()], targets);
 
-    expect(preflightReport.getEntries()).toEqual([
-      {
-        phase: "Assets",
-        action: "invalid",
-        name: "canary.txt",
-        detail: expect.stringContaining(`would ${action} but would be refused`),
-      },
-    ]);
-    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(preflightReport.getEntries()).toEqual([]);
+    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
   });
 
-  it.each([
-    ["an unsafe path", "https://example.com/assets/..%2Fcanary.txt"],
-    ["no originUrl", ""],
-  ])("is still skipped when the target already has it (%s)", async (_label, originUrl) => {
+  it("leaves an asset with no originUrl skipped when the target already has it", async () => {
     const { pushAssets } = await import("../asset-pusher");
 
-    const result = await pushAssets([{ ...escaping(), originUrl }], [{ ...escaping(), mediaID: 40 }]);
+    const result = await pushAssets([{ ...escaping(), originUrl: "" }], [{ ...escaping(), mediaID: 40 }]);
 
     expect(result).toMatchObject({ status: "success", failed: 0, skipped: 1 });
   });

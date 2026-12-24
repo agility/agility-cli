@@ -8,7 +8,9 @@ const UNPARSEABLE_ASSET_PATH = "error-parsing-asset-path";
  */
 export function isSafeAssetRelativePath(p: string): boolean {
   if (p.includes("\0")) return false;
-  if (path.isAbsolute(p) || /^[a-zA-Z]:/.test(p)) return false;
+  if (path.isAbsolute(p)) return false;
+  // A drive prefix is only special on Windows; elsewhere "A: plan.pdf" is an ordinary file name.
+  if (path.sep === "\\" && /^[a-zA-Z]:/.test(p)) return false;
   return !p.split(/[\\/]/).some((segment) => segment === "." || segment === "..");
 }
 
