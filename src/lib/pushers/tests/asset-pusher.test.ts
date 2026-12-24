@@ -257,6 +257,8 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
   it.each([
     ["the same path", "https://example.com/assets/..%2Fcanary.txt", false],
     ["a normal path, with --overwrite", "https://example.com/assets/folder/a.txt", true],
+    // same file name as the placeholder in another folder: the move branch, which would call moveFile
+    ["a copy it would be moved onto, with --overwrite", "https://example.com/assets/folder/error-parsing-asset-path", true],
   ])("is refused when a changed asset would be uploaded, mapped to %s", async (_label, targetUrl, overwrite) => {
     const apiClient = makeMockApiClient({ moveFile: jest.fn() });
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
@@ -327,27 +329,56 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     });
   });
 
-  it("reports a safe asset as renamed when its mapped target copy has an unsafe path", async () => {
-    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
-    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
-    const { pushAssets } = await import("../asset-pusher");
-    const safe = makeMedia({
-      mediaID: 31,
-      fileName: "safe.jpg",
-      originUrl: "https://example.com/assets/safe.jpg",
-      originKey: "safe.jpg",
+  describe("a safe asset whose mapped target copy has an unsafe path", () => {
+    const safe = () =>
+      makeMedia({
+        mediaID: 31,
+        fileName: "safe.jpg",
+        originUrl: "https://example.com/assets/safe.jpg",
+        originKey: "safe.jpg",
+      });
+    const unsafeTarget = () => {
+      const target = { ...safe(), mediaID: 41, originUrl: "https://example.com/assets/..%2Fsafe.jpg" };
+      new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(safe(), target);
+      return target;
+    };
+    let apiClient: any;
+
+    beforeEach(() => {
+      apiClient = makeMockApiClient({ moveFile: jest.fn() });
+      jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
     });
-    const target = { ...safe, mediaID: 41, originUrl: "https://example.com/assets/..%2Fsafe.jpg" };
-    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(safe, target);
-    state.preflight = true;
-    preflightReport.reset();
 
-    const result = await pushAssets([safe], [target]);
+    it("is reported as renamed, and nothing is moved or uploaded", async () => {
+      const { pushAssets } = await import("../asset-pusher");
+      const target = unsafeTarget();
+      state.preflight = true;
+      preflightReport.reset();
 
-    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
-    expect(preflightReport.getEntries()).toEqual([expect.objectContaining({ action: "conflict", name: "safe.jpg" })]);
-    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
-    expect(postSpy).not.toHaveBeenCalled();
+      const result = await pushAssets([safe()], [target]);
+
+      expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+      expect(preflightReport.getEntries()).toEqual([
+        expect.objectContaining({ action: "conflict", name: "safe.jpg", detail: expect.stringContaining("(renamed)") }),
+      ]);
+      expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("is uploaded under the source name with --overwrite, and the target copy is not moved", async () => {
+      const { pushAssets } = await import("../asset-pusher");
+      const target = unsafeTarget();
+      state.overwrite = true;
+
+      const result = await pushAssets([safe()], [target]);
+
+      expect(result).toMatchObject({ status: "success", successful: 1, failed: 0, skipped: 0 });
+      expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(new AssetMapper("src-guid-u", "tgt-guid-u").getAssetMapping(safe(), "source")).toMatchObject({
+        targetMediaID: 900,
+      });
+    });
   });
 
   it.each([
