@@ -1,11 +1,47 @@
 import * as path from "path";
 
+/**
+ * True when a decoded asset path can be joined to the assets folder without leaving it:
+ * no NUL, no `.` or `..` segment (with either slash), and not absolute.
+ */
+export function isSafeAssetRelativePath(p: string): boolean {
+  if (p.includes("\0")) return false;
+  if (path.isAbsolute(p)) return false;
+  // A drive prefix is only special on Windows; elsewhere "A: plan.pdf" is an ordinary file name.
+  if (path.sep === "\\" && /^[a-zA-Z]:/.test(p)) return false;
+  return !p.split(/[\\/]/).some((segment) => segment === "." || segment === "..");
+}
+
+/** An asset's path relative to the assets folder, or "error-parsing-asset-path" when it isn't safe. */
+export function getAssetFilePath(originUrl: string): string {
+  const relativePath = getAssetUrlPath(originUrl);
+  return isSafeAssetRelativePath(relativePath) ? relativePath : "error-parsing-asset-path";
+}
+
+/**
+ * Local file for an asset, or null when its path would leave `assetsRoot`. Use this, not a join,
+ * before reading, writing or deleting the file. An empty or unparseable originUrl gives the same
+ * placeholder name as getAssetFilePath, inside the folder.
+ */
+export function resolveAssetFile(assetsRoot: string, originUrl: string): string | null {
+  const relativePath = getAssetUrlPath(originUrl);
+  if (!isSafeAssetRelativePath(relativePath)) return null;
+
+  const fromRoot = path.relative(path.resolve(assetsRoot), path.resolve(assetsRoot, relativePath));
+  // Not a bare startsWith(".."): a file may be named "..foo.jpg".
+  const isOutside = fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot);
+  return isOutside ? null : path.join(assetsRoot, relativePath);
+}
+
 // Helper to get base file path (relative to assets folder)
 // Handles different URL structures:
 // 1. https://cdn.agilitycms.com/guid/assets/folder/file.jpg -> folder/file.jpg
 // 2. /instance-name/folder/file.jpg -> folder/file.jpg
 // 3. /instance-name/file.jpg -> file.jpg
-export function getAssetFilePath(originUrl: string): string {
+//
+// Unchecked: the result can hold `..`. Use it to compare a source asset's path with a target's, or to
+// name a folder on the target. Never join it to a local folder; resolveAssetFile does that.
+export function getAssetUrlPath(originUrl: string): string {
   try {
     if (!originUrl) {
       console.warn("[Asset Utils] Empty originUrl provided to getAssetFilePath");

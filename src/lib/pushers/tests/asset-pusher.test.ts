@@ -3,6 +3,9 @@ import * as os from "os";
 import * as path from "path";
 import { resetState, setState, state, initializeGuidLogger } from "core/state";
 import * as stateModule from "core/state";
+import { fileOperations } from "core/fileOperations";
+import { AssetMapper } from "lib/mappers/asset-mapper";
+import { preflightReport } from "lib/preflight/preflight-report";
 
 let tmpDir: string;
 
@@ -197,6 +200,244 @@ describe("pushAssets — failure details", () => {
 
     expect(result.failed).toBe(0);
     expect(result.failureDetails).toEqual([]);
+  });
+});
+
+// ─── pushAssets — path outside the assets folder (PROD-3807) ──────────────────
+
+describe("pushAssets — asset whose path leaves the assets folder", () => {
+  const escaping = () =>
+    makeMedia({
+      mediaID: 30,
+      fileName: "canary.txt",
+      originUrl: "https://example.com/assets/..%2Fcanary.txt",
+      originKey: "canary.txt",
+      dateModified: "2026-02-01T00:00:00Z",
+    });
+  const REFUSED = "Refused: the asset's path is not inside the assets folder";
+  // Mapped at an older version, so the source reads as changed
+  const mappedTarget = (originUrl: string) => {
+    const target = { ...escaping(), originUrl, mediaID: 40, dateModified: "2026-01-01T00:00:00Z" };
+    new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(
+      { ...escaping(), dateModified: "2026-01-01T00:00:00Z" },
+      target
+    );
+    return target;
+  };
+  let postSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    const instancePath = new fileOperations("src-guid-u").getDataFolderPath();
+    fs.rmSync(path.join(tmpDir, "mappings"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(instancePath, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(instancePath, "canary.txt"), "outside");
+    fs.writeFileSync(path.join(instancePath, "assets", "safe.jpg"), "inside");
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(makeMockApiClient());
+    postSpy = jest
+      .spyOn(require("axios"), "post")
+      .mockResolvedValue({ data: [{ mediaID: 900, fileName: "safe.jpg", originUrl: "/tgt/safe.jpg" }] });
+  });
+
+  it("is reported as failed and not uploaded, and the next asset still uploads", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+    const safe = makeMedia({
+      mediaID: 31,
+      fileName: "safe.jpg",
+      originUrl: "https://example.com/assets/safe.jpg",
+      originKey: "safe.jpg",
+    });
+
+    const result = await pushAssets([escaping(), safe], []);
+
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ status: "error", successful: 1, failed: 1 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+  });
+
+  it.each([
+    ["the same path", "https://example.com/assets/..%2Fcanary.txt", false],
+    ["a normal path, with --overwrite", "https://example.com/assets/folder/a.txt", true],
+    // the same file name in another folder: the move branch, which would call moveFile
+    ["the same name in another folder, with --overwrite", "https://example.com/assets/folder/canary.txt", true],
+  ])("is refused when a changed asset would be uploaded, mapped to %s", async (_label, targetUrl, overwrite) => {
+    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
+    const { pushAssets } = await import("../asset-pusher");
+    const source = { ...escaping(), mediaGroupingID: 5, mediaGroupingName: "Gallery" };
+    const target = mappedTarget(targetUrl);
+    state.overwrite = overwrite;
+
+    const result = await pushAssets([source], [target]);
+
+    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+    expect(apiClient.assetMethods.getGalleryByName).not.toHaveBeenCalled();
+    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["mapped to a normal path", () => [mappedTarget("https://example.com/assets/folder/a.txt")]],
+    [
+      "changed on the source and deleted on the target",
+      () => {
+        mappedTarget("https://example.com/assets/..%2Fcanary.txt");
+        return [];
+      },
+    ],
+  ])("is a conflict that doesn't suggest --overwrite when %s", async (_label, makeTargets) => {
+    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
+    const { pushAssets } = await import("../asset-pusher");
+    const targets = makeTargets();
+    state.preflight = true;
+    preflightReport.reset();
+
+    const result = await pushAssets([escaping()], targets);
+
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(preflightReport.getEntries()).toEqual([
+      expect.objectContaining({
+        action: "conflict",
+        detail:
+          "the source asset's path is not inside the assets folder, so it can't be pushed; the target was left as it is",
+      }),
+    ]);
+    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  // None of these reads the local file, so they are skipped as in 2.0.1 and the run does not fail.
+  it.each([
+    ["at the same path, not yet mapped", () => [{ ...escaping(), mediaID: 40 }]],
+    [
+      "mapped and unchanged on both sides",
+      () => {
+        const target = { ...escaping(), mediaID: 40 };
+        new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(escaping(), target);
+        return [target];
+      },
+    ],
+    [
+      "mapped, then deleted on the target, and unchanged on the source",
+      () => {
+        new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(escaping(), { ...escaping(), mediaID: 40 });
+        return [];
+      },
+    ],
+  ])("is skipped, not failed, when nothing would be uploaded (%s)", async (_label, makeTargets) => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([escaping()], makeTargets());
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(result.failureDetails).toEqual([]);
+  });
+
+  it("records the mapping when the target already has it at the same path", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+    const mapper = () => new AssetMapper("src-guid-u", "tgt-guid-u");
+    expect(mapper().getAssetMapping(escaping(), "source")).toBeFalsy();
+
+    await pushAssets([escaping()], [{ ...escaping(), mediaID: 40 }]);
+
+    expect(mapper().getAssetMapping(escaping(), "source")).toMatchObject({ targetMediaID: 40 });
+  });
+
+  describe("a safe asset whose mapped target copy has an unsafe path", () => {
+    const safe = () =>
+      makeMedia({
+        mediaID: 31,
+        fileName: "safe.jpg",
+        originUrl: "https://example.com/assets/safe.jpg",
+        originKey: "safe.jpg",
+      });
+    const unsafeTarget = () => {
+      const target = { ...safe(), mediaID: 41, originUrl: "https://example.com/assets/..%2Fsafe.jpg" };
+      new AssetMapper("src-guid-u", "tgt-guid-u").addMapping(safe(), target);
+      return target;
+    };
+    let apiClient: any;
+
+    beforeEach(() => {
+      apiClient = makeMockApiClient({ moveFile: jest.fn() });
+      jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
+    });
+
+    it("is reported as moved on the target, as before, and nothing is moved or uploaded", async () => {
+      const { pushAssets } = await import("../asset-pusher");
+      const target = unsafeTarget();
+      state.preflight = true;
+      preflightReport.reset();
+
+      const result = await pushAssets([safe()], [target]);
+
+      expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+      expect(preflightReport.getEntries()).toEqual([
+        expect.objectContaining({
+          action: "conflict",
+          name: "safe.jpg",
+          detail: expect.stringContaining("(moved on the target)"),
+        }),
+      ]);
+      expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+      expect(postSpy).not.toHaveBeenCalled();
+    });
+
+    it("is moved into place and updated with --overwrite, as before, not uploaded as a second copy", async () => {
+      const { pushAssets } = await import("../asset-pusher");
+      const target = unsafeTarget();
+      state.overwrite = true;
+
+      const result = await pushAssets([safe()], [target]);
+
+      expect(result).toMatchObject({ status: "success", successful: 1, failed: 0, skipped: 0 });
+      expect(apiClient.assetMethods.moveFile).toHaveBeenCalledWith(41, "/", "tgt-guid-u");
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      expect(new AssetMapper("src-guid-u", "tgt-guid-u").getAssetMapping(safe(), "source")).toMatchObject({
+        targetMediaID: 900,
+      });
+    });
+  });
+
+  it.each([
+    ["new", () => []],
+    ["mapped and changed", () => [mappedTarget("https://example.com/assets/..%2Fcanary.txt")]],
+  ])("fails in preflight too, and is not planned as a write (%s)", async (_label, makeTargets) => {
+    const { pushAssets } = await import("../asset-pusher");
+    const targets = makeTargets();
+    state.preflight = true;
+    preflightReport.reset();
+
+    const result = await pushAssets([escaping()], targets);
+
+    expect(preflightReport.getEntries()).toEqual([]);
+    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
+    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+  });
+
+  it.each([
+    ["created", () => []],
+    ["updated", () => [mappedTarget("")]],
+  ])("reports the missing local file when an asset with no originUrl would be %s", async (_label, makeTargets) => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([{ ...escaping(), originUrl: "" }], makeTargets());
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "error", failed: 1 });
+    expect(result.failureDetails).toEqual([
+      expect.objectContaining({ error: expect.stringMatching(/^Local asset file not found: .*unknown-asset$/) }),
+    ]);
+  });
+
+  it("leaves an asset with no originUrl skipped when the target already has it", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([{ ...escaping(), originUrl: "" }], [{ ...escaping(), mediaID: 40 }]);
+
+    expect(result).toMatchObject({ status: "success", failed: 0, skipped: 1 });
   });
 });
 

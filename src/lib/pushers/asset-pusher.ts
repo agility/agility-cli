@@ -1,6 +1,6 @@
 import ansiColors from "ansi-colors";
 import * as mgmtApi from "@agility/management-sdk";
-import { getAssetFilePath } from "../shared";
+import { getAssetUrlPath, resolveAssetFile } from "../shared";
 import { state, getApiClient, getLoggerForGuid, recordSavedTarget } from "../../core/state";
 import { AssetMapper } from "../mappers/asset-mapper";
 import { Logs } from "../../core/logs";
@@ -13,6 +13,8 @@ import { keptTargetChanges } from "./kept-target-changes";
 import { failedAssets } from "../assets/failed-assets";
 import { withTransientRetry, isTransientError } from "../shared/transient-retry";
 import { FailureDetail, PusherResult } from "../../types/sourceData";
+
+const REFUSED_ASSET_PATH = "Refused: the asset's path is not inside the assets folder";
 
 /**
  * Build the focal-point query string (`&focalX=..&focalY=..`) for an asset upload.
@@ -133,11 +135,13 @@ export async function pushAssets(
     // PROD-3449: whether the target already has a copy content can use if this asset fails
     let hasUsableTargetAsset = false;
     try {
-      const relativeFilePath = `assets/${getAssetFilePath(media.originUrl)}`; // Uses imported util with consistent decoding
-      const absoluteLocalFilePath = fileOps.getDataFilePath(relativeFilePath);
+      // null when the asset's path leaves the assets folder. The asset is refused below wherever its
+      // file would be read, uploaded or moved. The skip branches don't touch the file and run as before,
+      // and so do the path comparisons, which only compare the two URLs' paths.
+      const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
 
       // Extract container folder path from asset's originUrl (not local path)
-      const assetRelativePath = getAssetFilePath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
+      const assetRelativePath = getAssetUrlPath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
       const containerFolderPath = path.dirname(assetRelativePath); // e.g., "folder" or "."
 
       // root level folder needs to be "/", otherwise the variable is OK to use.
@@ -205,15 +209,15 @@ export async function pushAssets(
           continue;
         }
       } else if (existingMapping && targetAsset) {
-        const sourcePath = getAssetFilePath(media.originUrl);
-        const targetPath = getAssetFilePath(targetAsset.originUrl);
+        const sourcePath = getAssetUrlPath(media.originUrl);
+        const targetPath = getAssetUrlPath(targetAsset.originUrl);
         // Gallery assets live under MediaGroupings/{galleryID}/, and gallery IDs differ per instance;
         // their placement follows the gallery mapping on upload, not the folder path.
         const isGalleryPath = (p: string) => p.startsWith("MediaGroupings/");
         if (sourcePath !== targetPath && !isGalleryPath(sourcePath) && !isGalleryPath(targetPath)) {
           // Use the paths recorded at the last sync to tell which side moved.
-          const recordedSourcePath = existingMapping.sourceUrl ? getAssetFilePath(existingMapping.sourceUrl) : null;
-          const recordedTargetPath = existingMapping.targetUrl ? getAssetFilePath(existingMapping.targetUrl) : null;
+          const recordedSourcePath = existingMapping.sourceUrl ? getAssetUrlPath(existingMapping.sourceUrl) : null;
+          const recordedTargetPath = existingMapping.targetUrl ? getAssetUrlPath(existingMapping.targetUrl) : null;
           const sourceMoved = recordedSourcePath !== null && recordedSourcePath !== sourcePath;
           const targetMoved = recordedTargetPath === null || recordedTargetPath !== targetPath;
 
@@ -234,6 +238,12 @@ export async function pushAssets(
         }
       }
 
+      // The reasons above suggest --overwrite, which would upload this asset and so be refused
+      if (conflictReason && absoluteLocalFilePath === null) {
+        conflictReason =
+          "the source asset's path is not inside the assets folder, so it can't be pushed; the target was left as it is";
+      }
+
       if (conflictReason) {
         logger.asset.skipped(media, conflictReason, targetGuid);
         preflightReport.record({ phase: "Assets", action: "conflict", name: media.fileName, detail: conflictReason });
@@ -242,7 +252,8 @@ export async function pushAssets(
       }
 
       if (moveToFolder !== null) {
-        const moveDetail = `move from ${path.dirname(getAssetFilePath(targetAsset.originUrl))} to ${moveToFolder}`;
+        if (absoluteLocalFilePath === null) throw new Error(REFUSED_ASSET_PATH);
+        const moveDetail = `move from ${path.dirname(getAssetUrlPath(targetAsset.originUrl))} to ${moveToFolder}`;
         if (state.preflight) {
           preflightReport.record({ phase: "Assets", action: "update", name: media.fileName, detail: moveDetail });
         } else {
@@ -285,6 +296,12 @@ export async function pushAssets(
       //       OR we are in overwrite mode (force update even if conflict)
       const shouldUpdate =
         existingMapping !== null && !shouldSkip && ((!isConflict && !isKeptTargetChange) || isOverwrite);
+
+      // Create and update read the local file, so an asset whose path leaves the folder stops here, in
+      // a preflight run too.
+      if ((shouldCreate || shouldUpdate) && absoluteLocalFilePath === null) {
+        throw new Error(REFUSED_ASSET_PATH);
+      }
 
       if (shouldCreate) {
         // Asset needs to be created (doesn't exist in target)

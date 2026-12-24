@@ -829,6 +829,10 @@ agility-files/
 ├── logs/                 # Operation logs
 ```
 
+### Asset files
+
+Each asset's file is kept inside `agility-files/{instance-guid}/assets/`. An asset whose `originUrl` would resolve outside that folder is refused and reported as a failed asset, and the rest of the run carries on. In `push`, `sync` and `reverse-sync`, a source asset is refused when its file would be uploaded, and that makes the run exit `1`, as any failed asset does. One the target already has, with nothing to upload, is skipped as before. Fix or remove the asset in the source instance to clear a refusal. `pull` logs the error, and its exit code doesn't change.
+
 ## Configuration
 
 ### Environment Variables

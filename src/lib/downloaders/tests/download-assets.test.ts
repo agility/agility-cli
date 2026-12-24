@@ -235,6 +235,45 @@ describe("downloadAllAssets", () => {
     });
   });
 
+  describe("PROD-3807: an asset whose path leaves the assets folder", () => {
+    it.each([
+      ["with no local metadata", false],
+      ["with unchanged local metadata and a file at the outside path", true],
+    ])("is refused and reported while the rest of the run downloads (%s)", async (_label, onDisk) => {
+      const escaping = makeAsset({
+        mediaID: 7,
+        fileName: "x.txt",
+        originUrl: "https://cdn.agilitycms.com/guid/assets/..%2F..%2Fx.txt",
+      });
+      const normal = makeAsset({ mediaID: 8, fileName: "file8.jpg" });
+      const logger = makeMockLogger();
+
+      jest.spyOn(require("core/state"), "getLoggerForGuid").mockReturnValue(logger);
+      jest.spyOn(require("core/state"), "getApiClient").mockReturnValue({
+        assetMethods: {
+          getMediaList: jest.fn().mockResolvedValue({ totalCount: 2, assetMedias: [escaping, normal] }),
+        },
+      });
+
+      // Everything but the assets folder itself (so no cleanup runs) and the normal asset exists when onDisk is set.
+      (fs.existsSync as jest.Mock).mockImplementation(
+        (p: string) =>
+          onDisk && ![mockDataFolderPath, `${mockDataFolderPath}/json`, binaryPathFor(normal.fileName)].includes(p)
+      );
+      (fs.readFileSync as jest.Mock).mockReturnValue(JSON.stringify({ dateModified: UNCHANGED_DATE }));
+      downloadFileMock.mockResolvedValue(true);
+
+      await downloadAllAssets("test-guid-u");
+
+      expect(downloadFileMock.mock.calls).toEqual([[normal.originUrl, binaryPathFor(normal.fileName)]]);
+      expect(exportFilesMock).not.toHaveBeenCalledWith("assets", "7", expect.anything());
+      expect(exportFilesMock).toHaveBeenCalledWith("assets", "8", normal);
+      expect(logger.asset.error.mock.calls).toEqual([[escaping, expect.stringContaining("Refused")]]);
+      expect(logger.asset.downloaded).toHaveBeenCalledWith(normal);
+      expect(logger.summary).toHaveBeenCalledWith("pull", 1, 1, 0);
+    });
+  });
+
   describe("focal point capture from response headers", () => {
     it("attaches focalX/focalY from the CDN headers onto the persisted asset JSON", async () => {
       const asset = makeAsset({ mediaID: 5, fileName: "focal.jpg" });
