@@ -1,6 +1,6 @@
 import ansiColors from "ansi-colors";
 import * as mgmtApi from "@agility/management-sdk";
-import { getAssetFilePath, resolveAssetFile } from "../shared";
+import { getAssetUrlPath, resolveAssetFile } from "../shared";
 import { state, getApiClient, getLoggerForGuid, recordSavedTarget } from "../../core/state";
 import { AssetMapper } from "../mappers/asset-mapper";
 import { Logs } from "../../core/logs";
@@ -136,11 +136,12 @@ export async function pushAssets(
     let hasUsableTargetAsset = false;
     try {
       // null when the asset's path leaves the assets folder. The asset is refused below wherever its
-      // file would be read, uploaded or moved. The skip branches don't touch the file and run as before.
+      // file would be read, uploaded or moved. The skip branches don't touch the file and run as before,
+      // and so do the path comparisons, which only compare the two URLs' paths.
       const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
 
       // Extract container folder path from asset's originUrl (not local path)
-      const assetRelativePath = getAssetFilePath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
+      const assetRelativePath = getAssetUrlPath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
       const containerFolderPath = path.dirname(assetRelativePath); // e.g., "folder" or "."
 
       // root level folder needs to be "/", otherwise the variable is OK to use.
@@ -208,15 +209,15 @@ export async function pushAssets(
           continue;
         }
       } else if (existingMapping && targetAsset) {
-        const sourcePath = getAssetFilePath(media.originUrl);
-        const targetPath = getAssetFilePath(targetAsset.originUrl);
+        const sourcePath = getAssetUrlPath(media.originUrl);
+        const targetPath = getAssetUrlPath(targetAsset.originUrl);
         // Gallery assets live under MediaGroupings/{galleryID}/, and gallery IDs differ per instance;
         // their placement follows the gallery mapping on upload, not the folder path.
         const isGalleryPath = (p: string) => p.startsWith("MediaGroupings/");
         if (sourcePath !== targetPath && !isGalleryPath(sourcePath) && !isGalleryPath(targetPath)) {
           // Use the paths recorded at the last sync to tell which side moved.
-          const recordedSourcePath = existingMapping.sourceUrl ? getAssetFilePath(existingMapping.sourceUrl) : null;
-          const recordedTargetPath = existingMapping.targetUrl ? getAssetFilePath(existingMapping.targetUrl) : null;
+          const recordedSourcePath = existingMapping.sourceUrl ? getAssetUrlPath(existingMapping.sourceUrl) : null;
+          const recordedTargetPath = existingMapping.targetUrl ? getAssetUrlPath(existingMapping.targetUrl) : null;
           const sourceMoved = recordedSourcePath !== null && recordedSourcePath !== sourcePath;
           const targetMoved = recordedTargetPath === null || recordedTargetPath !== targetPath;
 
@@ -234,11 +235,13 @@ export async function pushAssets(
             const who = sourceMoved ? "moved on both sides" : "moved on the target";
             conflictReason = `asset is in ${path.dirname(targetPath)} on the target but ${path.dirname(sourcePath)} on the source (${who}); use --overwrite to move it to ${path.dirname(sourcePath)}`;
           }
-          // sourcePath is a placeholder here, so the reasons above would name it and suggest --overwrite
-          if (absoluteLocalFilePath === null && conflictReason) {
-            conflictReason = `the source asset's path is not inside the assets folder; left ${targetPath} on the target as it is`;
-          }
         }
+      }
+
+      // The reasons above suggest --overwrite, which would upload this asset and so be refused
+      if (conflictReason && absoluteLocalFilePath === null) {
+        conflictReason =
+          "the source asset's path is not inside the assets folder, so it can't be pushed; the target was left as it is";
       }
 
       if (conflictReason) {
@@ -250,7 +253,7 @@ export async function pushAssets(
 
       if (moveToFolder !== null) {
         if (absoluteLocalFilePath === null) throw new Error(REFUSED_ASSET_PATH);
-        const moveDetail = `move from ${path.dirname(getAssetFilePath(targetAsset.originUrl))} to ${moveToFolder}`;
+        const moveDetail = `move from ${path.dirname(getAssetUrlPath(targetAsset.originUrl))} to ${moveToFolder}`;
         if (state.preflight) {
           preflightReport.record({ phase: "Assets", action: "update", name: media.fileName, detail: moveDetail });
         } else {

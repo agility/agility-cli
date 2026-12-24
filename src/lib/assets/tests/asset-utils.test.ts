@@ -2,6 +2,7 @@ import * as path from "path";
 import { resetState } from "core/state";
 import {
   getAssetFilePath,
+  getAssetUrlPath,
   extractFocalPointFromHeaders,
   isSafeAssetRelativePath,
   resolveAssetFile,
@@ -156,6 +157,16 @@ const UNCHANGED_FROM_2_0_1 = [
 describe("getAssetFilePath — unchanged from 2.0.1", () => {
   it.each(UNCHANGED_FROM_2_0_1)("getAssetFilePath(%j) === %j", (input, expected) => {
     expect(getAssetFilePath(input)).toBe(expected);
+  });
+});
+
+describe("getAssetUrlPath — the unchecked path, for comparing", () => {
+  it.each(UNCHANGED_FROM_2_0_1)("getAssetUrlPath(%j) === %j", (input, expected) => {
+    expect(getAssetUrlPath(input)).toBe(expected);
+  });
+
+  it("keeps a parent segment, which getAssetFilePath and resolveAssetFile refuse", () => {
+    expect(getAssetUrlPath("https://example.com/assets/..%2Fcanary.txt")).toBe("../canary.txt");
   });
 });
 

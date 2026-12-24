@@ -257,8 +257,8 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
   it.each([
     ["the same path", "https://example.com/assets/..%2Fcanary.txt", false],
     ["a normal path, with --overwrite", "https://example.com/assets/folder/a.txt", true],
-    // same file name as the placeholder in another folder: the move branch, which would call moveFile
-    ["a copy it would be moved onto, with --overwrite", "https://example.com/assets/folder/error-parsing-asset-path", true],
+    // the same file name in another folder: the move branch, which would call moveFile
+    ["the same name in another folder, with --overwrite", "https://example.com/assets/folder/canary.txt", true],
   ])("is refused when a changed asset would be uploaded, mapped to %s", async (_label, targetUrl, overwrite) => {
     const apiClient = makeMockApiClient({ moveFile: jest.fn() });
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
@@ -276,21 +276,31 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(postSpy).not.toHaveBeenCalled();
   });
 
-  it("is a conflict, not an upload, when mapped to a normal path without --overwrite", async () => {
+  it.each([
+    ["mapped to a normal path", () => [mappedTarget("https://example.com/assets/folder/a.txt")]],
+    [
+      "changed on the source and deleted on the target",
+      () => {
+        mappedTarget("https://example.com/assets/..%2Fcanary.txt");
+        return [];
+      },
+    ],
+  ])("is a conflict that doesn't suggest --overwrite when %s", async (_label, makeTargets) => {
     const apiClient = makeMockApiClient({ moveFile: jest.fn() });
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
     const { pushAssets } = await import("../asset-pusher");
-    const target = mappedTarget("https://example.com/assets/folder/a.txt");
+    const targets = makeTargets();
     state.preflight = true;
     preflightReport.reset();
 
-    const result = await pushAssets([escaping()], [target]);
+    const result = await pushAssets([escaping()], targets);
 
     expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
     expect(preflightReport.getEntries()).toEqual([
       expect.objectContaining({
         action: "conflict",
-        detail: "the source asset's path is not inside the assets folder; left folder/a.txt on the target as it is",
+        detail:
+          "the source asset's path is not inside the assets folder, so it can't be pushed; the target was left as it is",
       }),
     ]);
     expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
@@ -323,10 +333,16 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(postSpy).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
     expect(result.failureDetails).toEqual([]);
-    // the first case records its mapping, as it did before
-    expect(new AssetMapper("src-guid-u", "tgt-guid-u").getAssetMapping(escaping(), "source")).toMatchObject({
-      targetMediaID: 40,
-    });
+  });
+
+  it("records the mapping when the target already has it at the same path", async () => {
+    const { pushAssets } = await import("../asset-pusher");
+    const mapper = () => new AssetMapper("src-guid-u", "tgt-guid-u");
+    expect(mapper().getAssetMapping(escaping(), "source")).toBeFalsy();
+
+    await pushAssets([escaping()], [{ ...escaping(), mediaID: 40 }]);
+
+    expect(mapper().getAssetMapping(escaping(), "source")).toMatchObject({ targetMediaID: 40 });
   });
 
   describe("a safe asset whose mapped target copy has an unsafe path", () => {
@@ -349,7 +365,7 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
       jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
     });
 
-    it("is reported as renamed, and nothing is moved or uploaded", async () => {
+    it("is reported as moved on the target, as before, and nothing is moved or uploaded", async () => {
       const { pushAssets } = await import("../asset-pusher");
       const target = unsafeTarget();
       state.preflight = true;
@@ -359,13 +375,17 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
 
       expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
       expect(preflightReport.getEntries()).toEqual([
-        expect.objectContaining({ action: "conflict", name: "safe.jpg", detail: expect.stringContaining("(renamed)") }),
+        expect.objectContaining({
+          action: "conflict",
+          name: "safe.jpg",
+          detail: expect.stringContaining("(moved on the target)"),
+        }),
       ]);
       expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
       expect(postSpy).not.toHaveBeenCalled();
     });
 
-    it("is uploaded under the source name with --overwrite, and the target copy is not moved", async () => {
+    it("is moved into place and updated with --overwrite, as before, not uploaded as a second copy", async () => {
       const { pushAssets } = await import("../asset-pusher");
       const target = unsafeTarget();
       state.overwrite = true;
@@ -373,7 +393,7 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
       const result = await pushAssets([safe()], [target]);
 
       expect(result).toMatchObject({ status: "success", successful: 1, failed: 0, skipped: 0 });
-      expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+      expect(apiClient.assetMethods.moveFile).toHaveBeenCalledWith(41, "/", "tgt-guid-u");
       expect(postSpy).toHaveBeenCalledTimes(1);
       expect(new AssetMapper("src-guid-u", "tgt-guid-u").getAssetMapping(safe(), "source")).toMatchObject({
         targetMediaID: 900,

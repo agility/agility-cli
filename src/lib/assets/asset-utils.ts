@@ -14,7 +14,7 @@ export function isSafeAssetRelativePath(p: string): boolean {
 
 /** An asset's path relative to the assets folder, or "error-parsing-asset-path" when it isn't safe. */
 export function getAssetFilePath(originUrl: string): string {
-  const relativePath = parseAssetPath(originUrl);
+  const relativePath = getAssetUrlPath(originUrl);
   return isSafeAssetRelativePath(relativePath) ? relativePath : "error-parsing-asset-path";
 }
 
@@ -24,7 +24,7 @@ export function getAssetFilePath(originUrl: string): string {
  * placeholder name as getAssetFilePath, inside the folder.
  */
 export function resolveAssetFile(assetsRoot: string, originUrl: string): string | null {
-  const relativePath = parseAssetPath(originUrl);
+  const relativePath = getAssetUrlPath(originUrl);
   if (!isSafeAssetRelativePath(relativePath)) return null;
 
   const fromRoot = path.relative(path.resolve(assetsRoot), path.resolve(assetsRoot, relativePath));
@@ -38,7 +38,10 @@ export function resolveAssetFile(assetsRoot: string, originUrl: string): string 
 // 1. https://cdn.agilitycms.com/guid/assets/folder/file.jpg -> folder/file.jpg
 // 2. /instance-name/folder/file.jpg -> folder/file.jpg
 // 3. /instance-name/file.jpg -> file.jpg
-function parseAssetPath(originUrl: string): string {
+//
+// Unchecked: the result can hold `..`. Use it to compare a source asset's path with a target's, or to
+// name a folder on the target. Never join it to a local folder; resolveAssetFile does that.
+export function getAssetUrlPath(originUrl: string): string {
   try {
     if (!originUrl) {
       console.warn("[Asset Utils] Empty originUrl provided to getAssetFilePath");
