@@ -291,6 +291,21 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
   });
 
+  it.each([
+    ["created", () => []],
+    ["updated", () => [mappedTarget("")]],
+  ])("reports the missing local file when an asset with no originUrl would be %s", async (_label, makeTargets) => {
+    const { pushAssets } = await import("../asset-pusher");
+
+    const result = await pushAssets([{ ...escaping(), originUrl: "" }], makeTargets());
+
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ status: "error", failed: 1 });
+    expect(result.failureDetails).toEqual([
+      expect.objectContaining({ error: expect.stringMatching(/^Local asset file not found: .*unknown-asset$/) }),
+    ]);
+  });
+
   it("leaves an asset with no originUrl skipped when the target already has it", async () => {
     const { pushAssets } = await import("../asset-pusher");
 

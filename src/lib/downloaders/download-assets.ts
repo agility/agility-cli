@@ -147,7 +147,9 @@ export async function downloadAllAssets(guid: string): Promise<void> {
           if (stale.originUrl) {
             const binaryPath = resolveAssetFile(assetsRoot, stale.originUrl);
             if (binaryPath === null) {
-              logger.warning(`Kept the binary of deleted asset ${mediaId}: its path is not inside the assets folder`);
+              logger.warning(
+                `Kept the binary of deleted asset ${mediaId}. Refused: the asset's path is not inside the assets folder`
+              );
             } else if (fs.existsSync(binaryPath)) {
               fs.unlinkSync(binaryPath);
             }

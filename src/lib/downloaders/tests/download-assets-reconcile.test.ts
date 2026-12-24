@@ -94,7 +94,7 @@ describe("downloadAllAssets — removes local assets deleted upstream (PROD-2614
 
     expect(fs.existsSync(canary)).toBe(true);
     expect(fs.existsSync(path.join(assets, "98.json"))).toBe(false);
-    expect(logger.warning).toHaveBeenCalledWith(expect.stringContaining("98"));
+    expect(logger.warning).toHaveBeenCalledWith(expect.stringMatching(/98.*Refused/));
   });
 
   it("does NOT delete anything when the collected list is shorter than totalCount", async () => {

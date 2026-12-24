@@ -135,8 +135,8 @@ export async function pushAssets(
     try {
       const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
       // Before any path comparison: getAssetFilePath gives a placeholder for this URL, which would read
-      // as a rename. An asset with no originUrl carries on, since the target may already have it.
-      if (media.originUrl && absoluteLocalFilePath === null) {
+      // as a rename.
+      if (absoluteLocalFilePath === null) {
         throw new Error("Refused: the asset's path is not inside the assets folder");
       }
 
