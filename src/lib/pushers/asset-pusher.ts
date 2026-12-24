@@ -14,6 +14,8 @@ import { failedAssets } from "../assets/failed-assets";
 import { withTransientRetry, isTransientError } from "../shared/transient-retry";
 import { FailureDetail, PusherResult } from "../../types/sourceData";
 
+const REFUSED_ASSET_PATH = "Refused: the asset's path is not inside the assets folder";
+
 /**
  * Build the focal-point query string (`&focalX=..&focalY=..`) for an asset upload.
  *
@@ -133,13 +135,9 @@ export async function pushAssets(
     // PROD-3449: whether the target already has a copy content can use if this asset fails
     let hasUsableTargetAsset = false;
     try {
+      // null when the asset's path leaves the assets folder. The asset is refused below wherever its
+      // file would be read, uploaded or moved. The skip branches don't touch the file and run as before.
       const absoluteLocalFilePath = resolveAssetFile(fileOps.getDataFolderPath("assets"), media.originUrl);
-      // Refused first, before the skip branches and any path comparison. Such an asset fails on every
-      // run, even when the target already has it, so it is seen and fixed at the source. It also keeps
-      // the placeholder getAssetFilePath gives for this URL from reading as a rename.
-      if (absoluteLocalFilePath === null) {
-        throw new Error("Refused: the asset's path is not inside the assets folder");
-      }
 
       // Extract container folder path from asset's originUrl (not local path)
       const assetRelativePath = getAssetFilePath(media.originUrl); // e.g., "folder/file.jpg" or "file.jpg"
@@ -236,6 +234,10 @@ export async function pushAssets(
             const who = sourceMoved ? "moved on both sides" : "moved on the target";
             conflictReason = `asset is in ${path.dirname(targetPath)} on the target but ${path.dirname(sourcePath)} on the source (${who}); use --overwrite to move it to ${path.dirname(sourcePath)}`;
           }
+          // sourcePath is a placeholder here, so the reasons above would name it and suggest --overwrite
+          if (absoluteLocalFilePath === null && conflictReason) {
+            conflictReason = `the source asset's path is not inside the assets folder; left ${targetPath} on the target as it is`;
+          }
         }
       }
 
@@ -247,6 +249,7 @@ export async function pushAssets(
       }
 
       if (moveToFolder !== null) {
+        if (absoluteLocalFilePath === null) throw new Error(REFUSED_ASSET_PATH);
         const moveDetail = `move from ${path.dirname(getAssetFilePath(targetAsset.originUrl))} to ${moveToFolder}`;
         if (state.preflight) {
           preflightReport.record({ phase: "Assets", action: "update", name: media.fileName, detail: moveDetail });
@@ -290,6 +293,12 @@ export async function pushAssets(
       //       OR we are in overwrite mode (force update even if conflict)
       const shouldUpdate =
         existingMapping !== null && !shouldSkip && ((!isConflict && !isKeptTargetChange) || isOverwrite);
+
+      // Create and update read the local file, so an asset whose path leaves the folder stops here, in
+      // a preflight run too.
+      if ((shouldCreate || shouldUpdate) && absoluteLocalFilePath === null) {
+        throw new Error(REFUSED_ASSET_PATH);
+      }
 
       if (shouldCreate) {
         // Asset needs to be created (doesn't exist in target)

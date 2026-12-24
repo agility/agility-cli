@@ -256,9 +256,8 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
 
   it.each([
     ["the same path", "https://example.com/assets/..%2Fcanary.txt", false],
-    ["a normal path", "https://example.com/assets/folder/a.txt", false],
     ["a normal path, with --overwrite", "https://example.com/assets/folder/a.txt", true],
-  ])("is refused before anything is compared or uploaded when mapped to %s", async (_label, targetUrl, overwrite) => {
+  ])("is refused when a changed asset would be uploaded, mapped to %s", async (_label, targetUrl, overwrite) => {
     const apiClient = makeMockApiClient({ moveFile: jest.fn() });
     jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
     const { pushAssets } = await import("../asset-pusher");
@@ -275,7 +274,28 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
     expect(postSpy).not.toHaveBeenCalled();
   });
 
-  // 2.0.1 skipped these with exit 0. The refusal comes first so the asset is seen on every run.
+  it("is a conflict, not an upload, when mapped to a normal path without --overwrite", async () => {
+    const apiClient = makeMockApiClient({ moveFile: jest.fn() });
+    jest.spyOn(stateModule, "getApiClient").mockReturnValue(apiClient);
+    const { pushAssets } = await import("../asset-pusher");
+    const target = mappedTarget("https://example.com/assets/folder/a.txt");
+    state.preflight = true;
+    preflightReport.reset();
+
+    const result = await pushAssets([escaping()], [target]);
+
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(preflightReport.getEntries()).toEqual([
+      expect.objectContaining({
+        action: "conflict",
+        detail: "the source asset's path is not inside the assets folder; left folder/a.txt on the target as it is",
+      }),
+    ]);
+    expect(apiClient.assetMethods.moveFile).not.toHaveBeenCalled();
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  // None of these reads the local file, so they are skipped as in 2.0.1 and the run does not fail.
   it.each([
     ["at the same path, not yet mapped", () => [{ ...escaping(), mediaID: 40 }]],
     [
@@ -293,14 +313,18 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
         return [];
       },
     ],
-  ])("fails instead of being skipped when the target already has it (%s)", async (_label, makeTargets) => {
+  ])("is skipped, not failed, when nothing would be uploaded (%s)", async (_label, makeTargets) => {
     const { pushAssets } = await import("../asset-pusher");
 
     const result = await pushAssets([escaping()], makeTargets());
 
     expect(postSpy).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ status: "error", successful: 0, failed: 1, skipped: 0 });
-    expect(result.failureDetails).toEqual([expect.objectContaining({ mediaID: 30, error: REFUSED })]);
+    expect(result).toMatchObject({ status: "success", successful: 0, failed: 0, skipped: 1 });
+    expect(result.failureDetails).toEqual([]);
+    // the first case records its mapping, as it did before
+    expect(new AssetMapper("src-guid-u", "tgt-guid-u").getAssetMapping(escaping(), "source")).toMatchObject({
+      targetMediaID: 40,
+    });
   });
 
   it("reports a safe asset as renamed when its mapped target copy has an unsafe path", async () => {
@@ -328,7 +352,7 @@ describe("pushAssets — asset whose path leaves the assets folder", () => {
 
   it.each([
     ["new", () => []],
-    ["mapped", () => [mappedTarget("https://example.com/assets/folder/a.txt")]],
+    ["mapped and changed", () => [mappedTarget("https://example.com/assets/..%2Fcanary.txt")]],
   ])("fails in preflight too, and is not planned as a write (%s)", async (_label, makeTargets) => {
     const { pushAssets } = await import("../asset-pusher");
     const targets = makeTargets();
